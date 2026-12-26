@@ -7,6 +7,8 @@ import ShabbyTouchpadDomain
 public final class AccessibilityPointerInjector: PointerInjecting {
     public init() {}
 
+    private var isLeftButtonHeld = false
+
     public var availability: PointerInjectionAvailability {
         guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else {
             return .unavailable(.permissionDenied)
@@ -34,9 +36,10 @@ public final class AccessibilityPointerInjector: PointerInjecting {
             x: current.x + CGFloat(delta.dx),
             y: current.y + CGFloat(delta.dy)
         )
+        let eventType: CGEventType = isLeftButtonHeld ? .leftMouseDragged : .mouseMoved
         guard let event = CGEvent(
             mouseEventSource: CGEventSource(stateID: .hidSystemState),
-            mouseType: .mouseMoved,
+            mouseType: eventType,
             mouseCursorPosition: target,
             mouseButton: .left
         ) else {
@@ -45,7 +48,7 @@ public final class AccessibilityPointerInjector: PointerInjecting {
         event.setIntegerValueField(.mouseEventDeltaX, value: Int64(delta.dx))
         event.setIntegerValueField(.mouseEventDeltaY, value: Int64(delta.dy))
         event.setIntegerValueField(.mouseEventButtonNumber, value: 0)
-        event.setIntegerValueField(.mouseEventClickState, value: 0)
+        event.setIntegerValueField(.mouseEventClickState, value: isLeftButtonHeld ? 1 : 0)
         event.setDoubleValueField(.scrollWheelEventDeltaAxis1, value: 0)
         event.setDoubleValueField(.scrollWheelEventDeltaAxis2, value: 0)
         event.setDoubleValueField(.scrollWheelEventDeltaAxis3, value: 0)
@@ -58,10 +61,12 @@ public final class AccessibilityPointerInjector: PointerInjecting {
 
     public func injectLeftButtonDown(_ count: PointerClickCount) throws {
         try injectLeftButton(.leftMouseDown, count: count)
+        isLeftButtonHeld = true
     }
 
     public func injectLeftButtonUp(_ count: PointerClickCount) throws {
         try injectLeftButton(.leftMouseUp, count: count)
+        isLeftButtonHeld = false
     }
 
     public func injectRightButtonDown() throws {

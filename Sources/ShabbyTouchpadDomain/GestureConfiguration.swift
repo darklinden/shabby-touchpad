@@ -293,9 +293,10 @@ public final class TouchpadInput {
         return engine.advance(to: timestamp)
     }
 
-    public func pause() {
+    @discardableResult
+    public func pause() -> [TouchpadEffect] {
         isPaused = true
-        engine.cancel()
+        return engine.cancel()
     }
 
     public func resume(with preferences: TouchpadPreferences? = nil) {
@@ -306,8 +307,9 @@ public final class TouchpadInput {
         isPaused = false
     }
 
-    public func cancelCurrentGesture() {
-        engine.cancel()
+    @discardableResult
+    public func cancelCurrentGesture() -> [TouchpadEffect] {
+        return engine.cancel()
     }
 
     public func updateSurface(_ surface: TouchSurface?) {

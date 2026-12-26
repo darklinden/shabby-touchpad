@@ -1660,3 +1660,580 @@ final class GestureEngineTests: XCTestCase {
         return (engine, touches.first, touches.second)
     }
 }
+
+final class ThreeFingerDragTests: XCTestCase {
+    private let first = TouchIdentifier(rawValue: 1)
+    private let second = TouchIdentifier(rawValue: 2)
+    private let third = TouchIdentifier(rawValue: 3)
+    private let origins = [
+        TouchPoint(x: 300, y: 200),
+        TouchPoint(x: 380, y: 200),
+        TouchPoint(x: 460, y: 200)
+    ]
+
+    func testThreeFingersAtThresholdProduceNothingAndJustBeyondStartDragBeforeBufferedMovement() throws {
+        let engine = makeEngine()
+        beginThree(on: engine)
+        XCTAssertEqual(engine.advance(to: 100), [])
+        XCTAssertFalse(engine.isInertiaActive)
+
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 475, y: 200), at: 1.1, identifier: third)),
+            []
+        )
+        XCTAssertEqual(engine.advance(to: 101), [])
+
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 475.75, y: 200), at: 1.12, identifier: third)),
+            [.dragStarted, .pointerMoved(PointerDelta(dx: 5.25, dy: 0))]
+        )
+    }
+
+    func testStationaryThreeFingerChordNeverClicksMovesDragsOrCoastsAndLiftsSilently() throws {
+        let engine = makeEngine()
+        beginThree(on: engine)
+        XCTAssertEqual(engine.advance(to: 1.5), [])
+        XCTAssertFalse(engine.isInertiaActive)
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 303, y: 200), at: 1.1, identifier: first)),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.moved, origins[0], at: 1.12, identifier: first)),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 463, y: 202), at: 1.14, identifier: third)),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.moved, origins[2], at: 1.16, identifier: third)),
+            []
+        )
+        XCTAssertEqual(engine.advance(to: 100), [])
+        XCTAssertFalse(engine.isInertiaActive)
+        XCTAssertEqual(engine.handle(sample(.ended, origins[1], at: 4, identifier: second)), [])
+        XCTAssertEqual(engine.handle(sample(.ended, origins[0], at: 4.01, identifier: first)), [])
+        XCTAssertEqual(engine.handle(sample(.ended, origins[2], at: 4.02, identifier: third)), [])
+        XCTAssertEqual(engine.advance(to: 101), [])
+
+        let fresh = TouchIdentifier(rawValue: 4)
+        XCTAssertEqual(engine.handle(sample(.began, TouchPoint(x: 600, y: 300), at: 5, identifier: fresh)), [])
+        XCTAssertEqual(
+            engine.handle(sample(.ended, TouchPoint(x: 600, y: 300), at: 5.04, identifier: fresh)),
+            [.leftClick(.single)]
+        )
+    }
+
+    func testAnyOriginalFingerEndsDragOnceAndRemainingContactsStayInertUntilAllLift() throws {
+        let identifiers = [first, second, third]
+        for liftedIndex in 0..<identifiers.count {
+            let engine = makeEngine()
+            beginThree(on: engine)
+            var locations = origins
+            XCTAssertEqual(
+                engine.handle(sample(.moved, TouchPoint(x: 475.75, y: 200), at: 1.1, identifier: third)),
+                [.dragStarted, .pointerMoved(PointerDelta(dx: 5.25, dy: 0))]
+            )
+            locations[2].x = 475.75
+            for index in 0..<identifiers.count {
+                locations[index].x += 3
+                XCTAssertEqual(
+                    engine.handle(
+                        sample(.moved, locations[index], at: 1.12 + Double(index) * 0.01, identifier: identifiers[index])
+                    ),
+                    [.pointerMoved(PointerDelta(dx: 1, dy: 0))]
+                )
+            }
+
+            XCTAssertEqual(
+                engine.handle(
+                    sample(.ended, locations[liftedIndex], at: 1.16, identifier: identifiers[liftedIndex])
+                ),
+                [.dragEnded]
+            )
+            for index in 0..<identifiers.count where index != liftedIndex {
+                locations[index].x += 40
+                locations[index].y += 20
+                XCTAssertEqual(
+                    engine.handle(
+                        sample(.moved, locations[index], at: 1.18 + Double(index) * 0.01, identifier: identifiers[index])
+                    ),
+                    []
+                )
+            }
+
+            let extra = TouchIdentifier(rawValue: 7)
+            XCTAssertEqual(engine.handle(sample(.began, TouchPoint(x: 650, y: 300), at: 1.21, identifier: extra)), [])
+            XCTAssertEqual(
+                engine.handle(sample(.moved, TouchPoint(x: 700, y: 320), at: 1.22, identifier: extra)),
+                []
+            )
+            XCTAssertFalse(engine.isInertiaActive)
+            XCTAssertEqual(engine.advance(to: 1.5), [])
+            XCTAssertEqual(
+                engine.handle(sample(.ended, TouchPoint(x: 700, y: 320), at: 1.23, identifier: extra)),
+                []
+            )
+            for index in 0..<identifiers.count where index != liftedIndex {
+                XCTAssertEqual(
+                    engine.handle(
+                        sample(.ended, locations[index], at: 1.25 + Double(index) * 0.01, identifier: identifiers[index])
+                    ),
+                    []
+                )
+            }
+            XCTAssertEqual(engine.advance(to: 2), [])
+            XCTAssertFalse(engine.isInertiaActive)
+
+            let fresh = TouchIdentifier(rawValue: 9)
+            XCTAssertEqual(engine.handle(sample(.began, TouchPoint(x: 500, y: 300), at: 3, identifier: fresh)), [])
+            XCTAssertEqual(
+                engine.handle(sample(.ended, TouchPoint(x: 500, y: 300), at: 3.04, identifier: fresh)),
+                [.leftClick(.single)]
+            )
+        }
+    }
+
+    func testFingersLandingAfterDragStartsNeverJoinMoveOrReleaseTheDrag() throws {
+        let engine = makeEngine()
+        beginThree(on: engine)
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 475.75, y: 200), at: 1.1, identifier: third)),
+            [.dragStarted, .pointerMoved(PointerDelta(dx: 5.25, dy: 0))]
+        )
+        let extra = TouchIdentifier(rawValue: 4)
+        let later = TouchIdentifier(rawValue: 5)
+        XCTAssertEqual(engine.handle(sample(.began, TouchPoint(x: 700, y: 300), at: 1.12, identifier: extra)), [])
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 900, y: 100), at: 1.13, identifier: extra)),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 309, y: 200), at: 1.14, identifier: first)),
+            [.pointerMoved(PointerDelta(dx: 3, dy: 0))]
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.ended, TouchPoint(x: 900, y: 100), at: 1.15, identifier: extra)),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 389, y: 200), at: 1.16, identifier: second)),
+            [.pointerMoved(PointerDelta(dx: 3, dy: 0))]
+        )
+        XCTAssertEqual(engine.handle(sample(.began, TouchPoint(x: 200, y: 200), at: 1.17, identifier: later)), [])
+        XCTAssertEqual(engine.handle(sample(.cancelled, TouchPoint(x: 200, y: 200), at: 1.18, identifier: later)), [])
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 484.75, y: 200), at: 1.19, identifier: third)),
+            [.pointerMoved(PointerDelta(dx: 3, dy: 0))]
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.ended, TouchPoint(x: 309, y: 200), at: 1.2, identifier: first)),
+            [.dragEnded]
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 524, y: 240), at: 1.21, identifier: third)),
+            []
+        )
+        XCTAssertEqual(engine.handle(sample(.ended, TouchPoint(x: 389, y: 200), at: 1.22, identifier: second)), [])
+        XCTAssertEqual(engine.handle(sample(.ended, TouchPoint(x: 524, y: 240), at: 1.23, identifier: third)), [])
+    }
+
+    func testCancellingOriginalParticipantReleasesDragOnceAndSuppressesRemainder() throws {
+        let engine = makeEngine()
+        beginThree(on: engine)
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 475.75, y: 200), at: 1.1, identifier: third)),
+            [.dragStarted, .pointerMoved(PointerDelta(dx: 5.25, dy: 0))]
+        )
+        XCTAssertEqual(engine.handle(sample(.cancelled, origins[0], at: 1.12, identifier: first)), [.dragEnded])
+        XCTAssertEqual(engine.handle(sample(.cancelled, origins[0], at: 1.13, identifier: first)), [])
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 480, y: 200), at: 1.14, identifier: second)),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 600, y: 200), at: 1.15, identifier: third)),
+            []
+        )
+        XCTAssertEqual(engine.handle(sample(.ended, TouchPoint(x: 480, y: 200), at: 1.16, identifier: second)), [])
+        XCTAssertEqual(engine.handle(sample(.ended, TouchPoint(x: 600, y: 200), at: 1.17, identifier: third)), [])
+        XCTAssertFalse(engine.isInertiaActive)
+        XCTAssertEqual(engine.advance(to: 5), [])
+    }
+
+    func testGuardedMembersSurvivePendingTwoFingerBuffersAndDriveThreeFingerDrag() throws {
+        let narrowSurface = try TouchSurface(width: 844, height: 390)
+        let engine = makeEngine(surface: narrowSurface)
+        let firstGuardOrigin = TouchPoint(x: 8, y: 180)
+        let secondGuardOrigin = TouchPoint(x: 837, y: 183)
+        let thirdGuardOrigin = TouchPoint(x: 420, y: 381)
+        XCTAssertEqual(engine.handle(sample(.began, firstGuardOrigin, at: 1, identifier: first)), [])
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 9, y: 180), at: 1.015, identifier: first)),
+            []
+        )
+        XCTAssertEqual(engine.handle(sample(.began, secondGuardOrigin, at: 1.02, identifier: second)), [])
+        XCTAssertEqual(engine.handle(sample(.began, thirdGuardOrigin, at: 1.03, identifier: third)), [])
+        XCTAssertEqual(engine.advance(to: 2), [])
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 15, y: 180), at: 1.05, identifier: first)),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 843, y: 183), at: 1.055, identifier: second)),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 426, y: 381), at: 1.06, identifier: third)),
+            [.dragStarted, .pointerMoved(PointerDelta(dx: 6, dy: 0))]
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.ended, TouchPoint(x: 843, y: 183), at: 1.07, identifier: second)),
+            [.dragEnded]
+        )
+    }
+
+    func testPendingTwoFingerBufferIsNotReplayedOrLeakedWhenThirdFingerFormsDrag() throws {
+        let engine = makeEngine()
+        let secondOrigin = TouchPoint(x: 400, y: 200)
+        XCTAssertEqual(engine.handle(sample(.began, origins[0], at: 1, identifier: first)), [])
+        XCTAssertEqual(engine.handle(sample(.began, secondOrigin, at: 1.01, identifier: second)), [])
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 303, y: 200), at: 1.03, identifier: first)),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 403, y: 200), at: 1.04, identifier: second)),
+            []
+        )
+        XCTAssertEqual(engine.handle(sample(.began, TouchPoint(x: 600, y: 300), at: 1.06, identifier: third)), [])
+        XCTAssertEqual(engine.advance(to: 1.5), [])
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 309, y: 200), at: 1.1, identifier: first)),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 409, y: 200), at: 1.11, identifier: second)),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 606, y: 300), at: 1.12, identifier: third)),
+            [.dragStarted, .pointerMoved(PointerDelta(dx: 6, dy: 0))]
+        )
+    }
+
+    func testThreeFingerDragCanReplaceCoastingScrollWithoutLosingMembersOrStayingInertial() throws {
+        let engine = makeEngine()
+        let scrollFirst = TouchIdentifier(rawValue: 20)
+        let scrollSecond = TouchIdentifier(rawValue: 21)
+        XCTAssertEqual(engine.handle(sample(.began, TouchPoint(x: 100, y: 100), at: 1, identifier: scrollFirst)), [])
+        XCTAssertEqual(engine.handle(sample(.began, TouchPoint(x: 180, y: 120), at: 1.01, identifier: scrollSecond)), [])
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 130, y: 110), at: 1.03, identifier: scrollFirst)),
+            [.scroll(ScrollDelta(dx: 30, dy: 10))]
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 210, y: 130), at: 1.03, identifier: scrollSecond)),
+            [.scroll(ScrollDelta(dx: 30, dy: 10))]
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 170, y: 130), at: 1.06, identifier: scrollFirst)),
+            [.scroll(ScrollDelta(dx: 40, dy: 20))]
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 250, y: 150), at: 1.06, identifier: scrollSecond)),
+            [.scroll(ScrollDelta(dx: 40, dy: 20))]
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.ended, TouchPoint(x: 170, y: 130), at: 1.08, identifier: scrollFirst)),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.ended, TouchPoint(x: 250, y: 150), at: 1.085, identifier: scrollSecond)),
+            []
+        )
+        XCTAssertTrue(engine.isInertiaActive)
+
+        let dragFirst = TouchIdentifier(rawValue: 30)
+        let dragSecond = TouchIdentifier(rawValue: 31)
+        let dragThird = TouchIdentifier(rawValue: 32)
+        XCTAssertEqual(engine.handle(sample(.began, TouchPoint(x: 300, y: 220), at: 1.09, identifier: dragFirst)), [])
+        XCTAssertFalse(engine.isInertiaActive)
+        XCTAssertEqual(engine.handle(sample(.began, TouchPoint(x: 400, y: 220), at: 1.1, identifier: dragSecond)), [])
+        XCTAssertEqual(engine.handle(sample(.began, TouchPoint(x: 500, y: 220), at: 1.11, identifier: dragThird)), [])
+        XCTAssertEqual(engine.advance(to: 1.5), [])
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 518, y: 220), at: 1.2, identifier: dragThird)),
+            [.dragStarted, .pointerMoved(PointerDelta(dx: 6, dy: 0))]
+        )
+        XCTAssertEqual(engine.advance(to: 2), [])
+        XCTAssertFalse(engine.isInertiaActive)
+    }
+
+    func testThreeFingerDragUsesTheSameAccelerationAndSensitivityAsSingleFingerPointerMotion() throws {
+        let configuration = try GestureConfiguration(
+            pointer: PointerConfiguration(
+                sensitivity: 1.25,
+                baseGain: 1.4,
+                accelerationStrength: 1.2,
+                accelerationStartSpeed: 100,
+                accelerationFullSpeed: 900
+            ),
+            movementTolerance: 5
+        )
+        let surface = try TouchSurface(width: 1000, height: 500)
+        let dragEngine = GestureEngine(configuration: configuration, surface: surface)
+        let pointerEngine = GestureEngine(configuration: configuration, surface: surface)
+        let dragOriginals = [
+            TouchPoint(x: 300, y: 200),
+            TouchPoint(x: 380, y: 210),
+            TouchPoint(x: 460, y: 250)
+        ]
+        let centroid = TouchPoint(x: 380, y: 220)
+        for (index, identifier) in [first, second, third].enumerated() {
+            XCTAssertEqual(
+                dragEngine.handle(
+                    sample(.began, dragOriginals[index], at: 1 + Double(index) * 0.01, identifier: identifier)
+                ),
+                []
+            )
+        }
+        let pointerFinger = TouchIdentifier(rawValue: 99)
+        XCTAssertEqual(pointerEngine.handle(sample(.began, centroid, at: 1.02, identifier: pointerFinger)), [])
+        let moves: [(PointerDelta, TimeInterval)] = [
+            (PointerDelta(dx: 3, dy: 0), 1.04),
+            (PointerDelta(dx: 4, dy: 0), 1.06),
+            (PointerDelta(dx: -5, dy: 2), 1.09),
+            (PointerDelta(dx: 8, dy: -3), 1.13)
+        ]
+        var thirdLocation = dragOriginals[2]
+        var pointerLocation = centroid
+        var dragEffects: [TouchpadEffect] = []
+        var pointerEffects: [TouchpadEffect] = []
+        for (centroidDelta, timestamp) in moves {
+            thirdLocation.x += centroidDelta.dx * 3
+            thirdLocation.y += centroidDelta.dy * 3
+            dragEffects += dragEngine.handle(sample(.moved, thirdLocation, at: timestamp, identifier: third))
+            pointerLocation.x += centroidDelta.dx
+            pointerLocation.y += centroidDelta.dy
+            pointerEffects += pointerEngine.handle(sample(.moved, pointerLocation, at: timestamp, identifier: pointerFinger))
+        }
+
+        XCTAssertEqual(dragEffects.filter { $0 == .dragStarted }.count, 1)
+        XCTAssertEqual(dragEffects.first, .dragStarted)
+        XCTAssertEqual(pointerEffects.count, 3)
+        XCTAssertTrue(pointerEffects.allSatisfy { effect in
+            if case .pointerMoved = effect { return true }
+            return false
+        })
+        let elapsedDragMovement = dragEffects.compactMap { effect -> PointerDelta? in
+            guard case .pointerMoved(let delta) = effect else { return nil }
+            return delta
+        }
+        let singleFingerMovement = pointerEffects.compactMap { effect -> PointerDelta? in
+            guard case .pointerMoved(let delta) = effect else { return nil }
+            return delta
+        }
+        XCTAssertEqual(elapsedDragMovement, singleFingerMovement)
+    }
+
+    func testSameTimestampThreeFingerFrameAppliesFullAccelerationOnceToCombinedCentroid() throws {
+        let configuration = try GestureConfiguration(
+            pointer: PointerConfiguration(
+                sensitivity: 1,
+                baseGain: 1,
+                accelerationStrength: 1.2,
+                accelerationStartSpeed: 100,
+                accelerationFullSpeed: 900
+            ),
+            movementTolerance: 5
+        )
+        let surface = try TouchSurface(width: 1000, height: 500)
+        let dragEngine = GestureEngine(configuration: configuration, surface: surface)
+        for (index, identifier) in [first, second, third].enumerated() {
+            XCTAssertEqual(
+                dragEngine.handle(sample(.began, origins[index], at: 1 + Double(index) * 0.01, identifier: identifier)),
+                []
+            )
+        }
+        XCTAssertEqual(
+            dragEngine.handle(sample(.moved, TouchPoint(x: 475.75, y: 200), at: 1.1, identifier: third)),
+            [.dragStarted, .pointerMoved(PointerDelta(dx: 5.25, dy: 0))]
+        )
+
+        let sameTimestampLocations = [
+            TouchPoint(x: 420, y: 200),
+            TouchPoint(x: 500, y: 200),
+            TouchPoint(x: 595.75, y: 200)
+        ]
+        var frameEffects: [TouchpadEffect] = []
+        for (index, identifier) in [first, second, third].enumerated() {
+            frameEffects += dragEngine.handle(
+                sample(.moved, sameTimestampLocations[index], at: 1.2, identifier: identifier)
+            )
+        }
+
+        let reference = GestureEngine(configuration: configuration, surface: surface)
+        let referenceFinger = TouchIdentifier(rawValue: 90)
+        XCTAssertEqual(
+            reference.handle(sample(.began, TouchPoint(x: 385.25, y: 200), at: 1.1, identifier: referenceFinger)),
+            []
+        )
+        let referenceEffects = reference.handle(
+            sample(.moved, TouchPoint(x: 505.25, y: 200), at: 1.2, identifier: referenceFinger)
+        )
+        XCTAssertEqual(referenceEffects.count, 1)
+        guard case .pointerMoved(let expectedMovement)? = referenceEffects.first else {
+            XCTFail("Expected one accelerated reference movement, got \(referenceEffects)")
+            return
+        }
+        XCTAssertEqual(expectedMovement.dx, 264, accuracy: 0.000001)
+        XCTAssertEqual(expectedMovement.dy, 0, accuracy: 0.000001)
+        var dragMovement = PointerDelta.zero
+        for effect in frameEffects {
+            guard case .pointerMoved(let delta) = effect else {
+                XCTFail("Expected only pointer movement during the ongoing drag frame, got \(frameEffects)")
+                return
+            }
+            dragMovement.dx += delta.dx
+            dragMovement.dy += delta.dy
+        }
+        XCTAssertEqual(dragMovement.dx, expectedMovement.dx, accuracy: 0.000001)
+        XCTAssertEqual(dragMovement.dy, expectedMovement.dy, accuracy: 0.000001)
+    }
+
+    func testFourthFingerBeforeDragStartsVetoesCandidateAndSuppressesAllUntilLift() throws {
+        let engine = makeEngine()
+        beginThree(on: engine)
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 475, y: 200), at: 1.07, identifier: third)),
+            []
+        )
+        let fourth = TouchIdentifier(rawValue: 4)
+        XCTAssertEqual(engine.handle(sample(.began, TouchPoint(x: 650, y: 300), at: 1.08, identifier: fourth)), [])
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 620, y: 240), at: 1.1, identifier: third)),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 340, y: 200), at: 1.11, identifier: first)),
+            []
+        )
+        XCTAssertEqual(engine.advance(to: 2), [])
+        XCTAssertFalse(engine.isInertiaActive)
+        XCTAssertEqual(
+            engine.handle(sample(.ended, TouchPoint(x: 620, y: 240), at: 1.12, identifier: third)),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 380, y: 220), at: 1.13, identifier: second)),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.ended, TouchPoint(x: 380, y: 220), at: 1.14, identifier: second)),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.cancelled, TouchPoint(x: 340, y: 200), at: 1.15, identifier: first)),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.ended, TouchPoint(x: 650, y: 300), at: 1.16, identifier: fourth)),
+            []
+        )
+        XCTAssertEqual(engine.advance(to: 3), [])
+
+        let fresh = TouchIdentifier(rawValue: 10)
+        XCTAssertEqual(engine.handle(sample(.began, TouchPoint(x: 300, y: 250), at: 4, identifier: fresh)), [])
+        XCTAssertEqual(
+            engine.handle(sample(.ended, TouchPoint(x: 300, y: 250), at: 4.04, identifier: fresh)),
+            [.leftClick(.single)]
+        )
+    }
+
+    func testPausingOrCancellingDuringDragReturnsReleaseOnceAndFreshGesturesStillWork() throws {
+        let input = TouchpadInput()
+        beginThree(on: input)
+        let started = input.handle(sample(.moved, TouchPoint(x: 478.75, y: 200), at: 1.1, identifier: third))
+        XCTAssertEqual(started.first, .dragStarted)
+        XCTAssertEqual(started.count, 2)
+        guard case .pointerMoved? = started.last else {
+            XCTFail("Expected buffered movement with drag start, got \(started)")
+            return
+        }
+        XCTAssertEqual(input.pause(), [.dragEnded])
+        XCTAssertTrue(input.isPaused)
+        XCTAssertEqual(input.pause(), [])
+        XCTAssertEqual(
+            input.handle(sample(.moved, TouchPoint(x: 520, y: 210), at: 1.12, identifier: third)),
+            []
+        )
+        XCTAssertEqual(input.handle(sample(.ended, TouchPoint(x: 520, y: 210), at: 1.13, identifier: first)), [])
+        input.resume()
+
+        let fresh = TouchIdentifier(rawValue: 10)
+        XCTAssertEqual(input.handle(sample(.began, TouchPoint(x: 300, y: 250), at: 2, identifier: fresh)), [])
+        XCTAssertEqual(
+            input.handle(sample(.ended, TouchPoint(x: 300, y: 250), at: 2.04, identifier: fresh)),
+            [.leftClick(.single)]
+        )
+
+        let cancelled = TouchpadInput()
+        beginThree(on: cancelled)
+        let cancelledStart = cancelled.handle(
+            sample(.moved, TouchPoint(x: 478.75, y: 200), at: 1.1, identifier: third)
+        )
+        XCTAssertEqual(cancelledStart.first, .dragStarted)
+        XCTAssertEqual(cancelledStart.count, 2)
+        XCTAssertEqual(cancelled.cancelCurrentGesture(), [.dragEnded])
+        XCTAssertEqual(cancelled.cancelCurrentGesture(), [])
+        XCTAssertEqual(
+            cancelled.handle(sample(.ended, TouchPoint(x: 478.75, y: 200), at: 1.12, identifier: third)),
+            []
+        )
+        XCTAssertEqual(cancelled.handle(sample(.began, TouchPoint(x: 300, y: 250), at: 3, identifier: fresh)), [])
+        XCTAssertEqual(
+            cancelled.handle(sample(.ended, TouchPoint(x: 300, y: 250), at: 3.04, identifier: fresh)),
+            [.leftClick(.single)]
+        )
+    }
+
+    private func beginThree(on engine: GestureEngine) {
+        XCTAssertEqual(engine.handle(sample(.began, origins[0], at: 1, identifier: first)), [])
+        XCTAssertEqual(engine.handle(sample(.began, origins[1], at: 1.01, identifier: second)), [])
+        XCTAssertEqual(engine.handle(sample(.began, origins[2], at: 1.02, identifier: third)), [])
+    }
+
+    private func beginThree(on input: TouchpadInput) {
+        XCTAssertEqual(input.handle(sample(.began, origins[0], at: 1, identifier: first)), [])
+        XCTAssertEqual(input.handle(sample(.began, origins[1], at: 1.01, identifier: second)), [])
+        XCTAssertEqual(input.handle(sample(.began, origins[2], at: 1.02, identifier: third)), [])
+    }
+
+    private func makeEngine(surface: TouchSurface? = nil) -> GestureEngine {
+        let configuration = try! GestureConfiguration(
+            pointer: PointerConfiguration(
+                sensitivity: 1,
+                baseGain: 1,
+                accelerationStrength: 0,
+                accelerationStartSpeed: 100,
+                accelerationFullSpeed: 1_000
+            ),
+            movementTolerance: 5
+        )
+        return GestureEngine(
+            configuration: configuration,
+            surface: surface ?? (try! TouchSurface(width: 1000, height: 500))
+        )
+    }
+
+    private func sample(
+        _ phase: TouchPhase,
+        _ location: TouchPoint,
+        at timestamp: TimeInterval,
+        identifier: TouchIdentifier
+    ) -> TouchSample {
+        TouchSample(identifier: identifier, phase: phase, location: location, timestamp: timestamp)
+    }
+}

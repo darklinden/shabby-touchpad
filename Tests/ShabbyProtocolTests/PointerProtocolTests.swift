@@ -337,6 +337,72 @@ final class PointerProtocolTests: XCTestCase {
         XCTAssertNil(ScrollPayload.encode(ScrollDelta(dx: 0, dy: 1_000_001)))
     }
 
+    func testDragBoundariesAndMovementTravelInOrderThroughAuthenticatedSession() throws {
+        let harness = try SessionHarness()
+        harness.start()
+        harness.settle(at: 0.05)
+        let baseline = harness.events.count
+        let movement = PointerDelta(dx: 12.5, dy: -7.25)
+
+        let started = harness.client.sendDragStart()
+        XCTAssertFalse(started.ciphertext.isEmpty)
+        XCTAssertEqual(started.events, [])
+        harness.accept(started, from: .clientToServer)
+        harness.settle(at: 0.06)
+        let moved = harness.client.sendPointerMove(movement)
+        XCTAssertFalse(moved.ciphertext.isEmpty)
+        harness.accept(moved, from: .clientToServer)
+        harness.settle(at: 0.07)
+        let ended = harness.client.sendDragEnd()
+        XCTAssertFalse(ended.ciphertext.isEmpty)
+        XCTAssertEqual(ended.events, [])
+        harness.accept(ended, from: .clientToServer)
+        harness.settle(at: 0.08)
+
+        let delivered = harness.events.dropFirst(baseline).compactMap { entry -> SessionEvent? in
+            guard entry.0 == .serverToClient else { return nil }
+            switch entry.1 {
+            case .dragStarted, .pointerMoved, .dragEnded:
+                return entry.1
+            default:
+                return nil
+            }
+        }
+        XCTAssertEqual(delivered, [.dragStarted, .pointerMoved(movement), .dragEnded])
+        XCTAssertTrue(harness.client.isConnected)
+        XCTAssertTrue(harness.server.isConnected)
+    }
+
+    func testDragBoundariesAreOnlySentByConnectedClientRole() throws {
+        let harness = try SessionHarness()
+        let beforeStart = harness.client.sendDragStart()
+        let beforeEnd = harness.client.sendDragEnd()
+        XCTAssertTrue(beforeStart.ciphertext.isEmpty)
+        XCTAssertTrue(beforeEnd.ciphertext.isEmpty)
+        XCTAssertTrue(beforeStart.events.isEmpty)
+        XCTAssertTrue(beforeEnd.events.isEmpty)
+
+        harness.start()
+        harness.settle(at: 0.05)
+        let baseline = harness.events.count
+        let fromServerStart = harness.server.sendDragStart()
+        let fromServerEnd = harness.server.sendDragEnd()
+        XCTAssertTrue(fromServerStart.ciphertext.isEmpty)
+        XCTAssertTrue(fromServerEnd.ciphertext.isEmpty)
+        XCTAssertTrue(fromServerStart.events.isEmpty)
+        XCTAssertTrue(fromServerEnd.events.isEmpty)
+        harness.settle(at: 0.1)
+        XCTAssertEqual(harness.events.count, baseline)
+
+        _ = harness.client.close()
+        let afterCloseStart = harness.client.sendDragStart()
+        let afterCloseEnd = harness.client.sendDragEnd()
+        XCTAssertTrue(afterCloseStart.ciphertext.isEmpty)
+        XCTAssertTrue(afterCloseEnd.ciphertext.isEmpty)
+        XCTAssertTrue(afterCloseStart.events.isEmpty)
+        XCTAssertTrue(afterCloseEnd.events.isEmpty)
+    }
+
     private func connectedInfo(_ session: SecureSession) -> SessionInfo? {
         if case .connected(let info) = session.state {
             return info

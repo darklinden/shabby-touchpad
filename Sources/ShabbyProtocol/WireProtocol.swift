@@ -16,6 +16,8 @@ public enum WireMessageType: UInt8, Sendable {
     case leftClick = 6
     case rightClick = 7
     case scroll = 8
+    case dragStart = 9
+    case dragEnd = 10
 }
 
 public struct WireEnvelope: Equatable, Sendable {

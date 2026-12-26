@@ -263,49 +263,57 @@ final class PalmAndOwnershipTests: XCTestCase {
         XCTAssertFalse(engine.isInertiaActive)
     }
 
-    func testThirdFingerBeforeRecognitionDiscardsBufferedChordWithoutLeakingClick() throws {
+    func testThirdFingerBeforeRecognitionJoinsPendingChordWithoutLeakingBufferedClick() throws {
         let engine = makeEngine()
         let first = finger
         let second = TouchIdentifier(rawValue: 2)
         let third = TouchIdentifier(rawValue: 3)
         let next = TouchIdentifier(rawValue: 4)
 
-        XCTAssertEqual(engine.handle(sample(.began, TouchPoint(x: 300, y: 180), at: 1, identifier: first)), [])
-        XCTAssertEqual(engine.handle(sample(.began, TouchPoint(x: 380, y: 180), at: 1.02, identifier: second)), [])
+        XCTAssertEqual(engine.handle(sample(.began, TouchPoint(x: 300, y: 150), at: 1, identifier: first)), [])
+        XCTAssertEqual(engine.handle(sample(.began, TouchPoint(x: 380, y: 150), at: 1.02, identifier: second)), [])
         XCTAssertEqual(
-            engine.handle(sample(.moved, TouchPoint(x: 303, y: 180), at: 1.04, identifier: first)),
+            engine.handle(sample(.moved, TouchPoint(x: 303, y: 150), at: 1.04, identifier: first)),
             []
         )
         XCTAssertEqual(
-            engine.handle(sample(.moved, TouchPoint(x: 382, y: 180), at: 1.05, identifier: second)),
+            engine.handle(sample(.moved, TouchPoint(x: 382, y: 150), at: 1.05, identifier: second)),
             []
         )
         XCTAssertEqual(
-            engine.handle(sample(.began, TouchPoint(x: 500, y: 250), at: 1.06, identifier: third)),
+            engine.handle(sample(.began, TouchPoint(x: 410, y: 210), at: 1.06, identifier: third)),
             []
         )
         XCTAssertEqual(
-            engine.handle(sample(.moved, TouchPoint(x: 620, y: 320), at: 1.07, identifier: third)),
+            engine.handle(sample(.moved, TouchPoint(x: 530, y: 270), at: 1.07, identifier: third)),
+            [.dragStarted, .pointerMoved(PointerDelta(dx: 40, dy: 20))]
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 333, y: 150), at: 1.09, identifier: first)),
+            [.pointerMoved(PointerDelta(dx: 10, dy: 0))]
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 412, y: 150), at: 1.1, identifier: second)),
+            [.pointerMoved(PointerDelta(dx: 10, dy: 0))]
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.ended, TouchPoint(x: 530, y: 270), at: 1.12, identifier: third)),
+            [.dragEnded]
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 450, y: 150), at: 1.13, identifier: first)),
             []
         )
         XCTAssertEqual(
-            engine.handle(sample(.ended, TouchPoint(x: 620, y: 320), at: 1.08, identifier: third)),
+            engine.handle(sample(.ended, TouchPoint(x: 450, y: 150), at: 1.14, identifier: first)),
             []
         )
         XCTAssertEqual(
-            engine.handle(sample(.moved, TouchPoint(x: 350, y: 180), at: 1.09, identifier: first)),
+            engine.handle(sample(.moved, TouchPoint(x: 520, y: 150), at: 1.15, identifier: second)),
             []
         )
         XCTAssertEqual(
-            engine.handle(sample(.moved, TouchPoint(x: 450, y: 180), at: 1.1, identifier: second)),
-            []
-        )
-        XCTAssertEqual(
-            engine.handle(sample(.ended, TouchPoint(x: 350, y: 180), at: 1.12, identifier: first)),
-            []
-        )
-        XCTAssertEqual(
-            engine.handle(sample(.ended, TouchPoint(x: 450, y: 180), at: 1.14, identifier: second)),
+            engine.handle(sample(.ended, TouchPoint(x: 520, y: 150), at: 1.16, identifier: second)),
             []
         )
         XCTAssertEqual(engine.handle(sample(.began, TouchPoint(x: 200, y: 150), at: 1.3, identifier: next)), [])

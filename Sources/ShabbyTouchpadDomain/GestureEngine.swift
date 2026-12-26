@@ -34,12 +34,22 @@ public final class GestureEngine {
         let point: TouchPoint
     }
 
+    private struct PointerMotionFrame {
+        let timestamp: TimeInterval
+        let elapsed: TimeInterval
+        var rawDelta: PointerDelta = .zero
+        var emitted: PointerDelta = .zero
+    }
+
     private struct Chord {
         var touches: [ChordTouch]
-        let originCentroid: TouchPoint
+        var originCentroid: TouchPoint
         var emittedCentroid: TouchPoint
         var isClickEligible: Bool
         var isScrolling = false
+        var isDragging = false
+        var bufferedPointer: PointerDelta = .zero
+        var pointerFrame: PointerMotionFrame?
         var hasLifted = false
         var lastTimestamp: TimeInterval
         var lastScrollTimestamp: TimeInterval?
@@ -115,13 +125,16 @@ public final class GestureEngine {
         inertia != nil
     }
 
-    public func cancel() {
+    @discardableResult
+    public func cancel() -> [TouchpadEffect] {
+        let wasDragging = chord?.isDragging == true
         activeTouches.removeAll()
         candidate = nil
         lastCompletedClick = nil
         chord = nil
         isSuppressed = false
         inertia = nil
+        return wasDragging ? [.dragEnded] : []
     }
 
     private func began(_ sample: TouchSample) -> [TouchpadEffect] {
@@ -133,13 +146,40 @@ public final class GestureEngine {
             inertia = nil
         } else {
             lastCompletedClick = nil
-            if chord != nil {
-                if chord?.isScrolling == true {
+            if var currentChord = chord {
+                if currentChord.isScrolling {
                     return []
                 }
-                chord = nil
-                candidate = nil
-                isSuppressed = true
+                if currentChord.touches.count >= 3 {
+                    if !currentChord.isDragging {
+                        chord = nil
+                        candidate = nil
+                        inertia = nil
+                        isSuppressed = true
+                    }
+                    return []
+                }
+                guard currentChord.touches.count == 2,
+                      !currentChord.hasLifted,
+                      currentChord.touches.allSatisfy({ !$0.isLifted }) else {
+                    return []
+                }
+                currentChord.touches.append(
+                    ChordTouch(
+                        identifier: sample.identifier,
+                        origin: sample.location,
+                        startedAt: sample.timestamp,
+                        location: sample.location
+                    )
+                )
+                let originCentroid = centroid(currentChord.touches.map(\.location))
+                currentChord.originCentroid = originCentroid
+                currentChord.emittedCentroid = originCentroid
+                currentChord.isClickEligible = false
+                currentChord.samples = []
+                currentChord.lastScrollTimestamp = nil
+                currentChord.lastTimestamp = max(currentChord.lastTimestamp, sample.timestamp)
+                chord = currentChord
                 return []
             }
             if let first = candidate {
@@ -212,6 +252,11 @@ public final class GestureEngine {
             guard let index = currentChord.touches.firstIndex(where: { $0.identifier == sample.identifier }) else {
                 return []
             }
+            if currentChord.touches.count == 3 {
+                let effects = updateThreeFingerChord(&currentChord, index: index, sample: sample)
+                chord = currentChord
+                return effects
+            }
             let effects = updateChord(&currentChord, index: index, sample: sample)
             chord = currentChord
             return effects
@@ -265,9 +310,7 @@ public final class GestureEngine {
             candidate = current
             return []
         }
-        let speed = elapsed > 0 ? distance / elapsed : 0
-        let gain = configuration.pointer.gain(forSpeed: speed)
-        let scaled = PointerDelta(dx: delta.dx * gain, dy: delta.dy * gain)
+        let scaled = pointerMovement(for: delta, elapsed: elapsed)
         if current.isMoving {
             candidate = current
             return [.pointerMoved(scaled)]
@@ -299,6 +342,23 @@ public final class GestureEngine {
         if var currentChord = chord {
             guard let index = currentChord.touches.firstIndex(where: { $0.identifier == sample.identifier }) else {
                 return []
+            }
+            if currentChord.touches.count == 3 {
+                let wasDragging = currentChord.isDragging
+                currentChord.isDragging = false
+                currentChord.bufferedPointer = .zero
+                currentChord.isClickEligible = false
+                currentChord.touches[index].isLifted = true
+                currentChord.hasLifted = true
+                if currentChord.touches.allSatisfy({ $0.isLifted }) {
+                    chord = nil
+                    candidate = nil
+                    inertia = nil
+                    isSuppressed = !activeTouches.isEmpty
+                } else {
+                    chord = currentChord
+                }
+                return wasDragging ? [.dragEnded] : []
             }
             let effects = updateChord(&currentChord, index: index, sample: sample)
             currentChord.touches[index].isLifted = true
@@ -419,6 +479,89 @@ public final class GestureEngine {
         return scrollEffect(rawDX: delta.dx, rawDY: delta.dy).map { [$0] } ?? []
     }
 
+    private func updateThreeFingerChord(
+        _ currentChord: inout Chord,
+        index: Int,
+        sample: TouchSample
+    ) -> [TouchpadEffect] {
+        let touch = currentChord.touches[index]
+        guard sample.timestamp >= touch.startedAt,
+              sample.timestamp >= currentChord.lastTimestamp,
+              !touch.isLifted,
+              !currentChord.hasLifted else {
+            return []
+        }
+        let previousCentroid = currentChord.emittedCentroid
+        currentChord.touches[index].location = sample.location
+        let newCentroid = centroid(currentChord.touches.map(\.location))
+        guard newCentroid.x.isFinite, newCentroid.y.isFinite else {
+            return []
+        }
+        let previousTimestamp = currentChord.lastTimestamp
+        currentChord.lastTimestamp = sample.timestamp
+        currentChord.emittedCentroid = newCentroid
+        let rawDelta = PointerDelta(
+            dx: newCentroid.x - previousCentroid.x,
+            dy: newCentroid.y - previousCentroid.y
+        )
+        guard rawDelta.isFinite else {
+            return []
+        }
+        var frame: PointerMotionFrame
+        if let existing = currentChord.pointerFrame, existing.timestamp == sample.timestamp {
+            frame = existing
+        } else {
+            frame = PointerMotionFrame(
+                timestamp: sample.timestamp,
+                elapsed: sample.timestamp - previousTimestamp
+            )
+        }
+        frame.rawDelta = PointerDelta(
+            dx: frame.rawDelta.dx + rawDelta.dx,
+            dy: frame.rawDelta.dy + rawDelta.dy
+        )
+        let desiredFrameMovement = pointerMovement(for: frame.rawDelta, elapsed: frame.elapsed)
+        guard desiredFrameMovement.isFinite else {
+            currentChord.pointerFrame = nil
+            return []
+        }
+        let scaled = PointerDelta(
+            dx: desiredFrameMovement.dx - frame.emitted.dx,
+            dy: desiredFrameMovement.dy - frame.emitted.dy
+        )
+        frame.emitted = desiredFrameMovement
+        currentChord.pointerFrame = frame
+        guard scaled.isFinite else {
+            return []
+        }
+        if currentChord.isDragging {
+            guard scaled != .zero else {
+                return []
+            }
+            return [.pointerMoved(scaled)]
+        }
+        currentChord.bufferedPointer = PointerDelta(
+            dx: currentChord.bufferedPointer.dx + scaled.dx,
+            dy: currentChord.bufferedPointer.dy + scaled.dy
+        )
+        let distanceFromOrigin = hypot(
+            newCentroid.x - currentChord.originCentroid.x,
+            newCentroid.y - currentChord.originCentroid.y
+        )
+        guard distanceFromOrigin > configuration.movementTolerance else {
+            return []
+        }
+        let initialMovement = currentChord.bufferedPointer
+        currentChord.bufferedPointer = .zero
+        currentChord.isDragging = true
+        currentChord.isClickEligible = false
+        var effects: [TouchpadEffect] = [.dragStarted]
+        if initialMovement.isFinite, initialMovement != .zero {
+            effects.append(.pointerMoved(initialMovement))
+        }
+        return effects
+    }
+
     private func recordCentroid(_ sample: CentroidSample, in chord: inout Chord) {
         if let last = chord.samples.last, last.timestamp == sample.timestamp {
             if chord.samples.count >= 2,
@@ -456,6 +599,13 @@ public final class GestureEngine {
         )
     }
 
+    private func pointerMovement(for delta: PointerDelta, elapsed: TimeInterval) -> PointerDelta {
+        let distance = hypot(delta.dx, delta.dy)
+        let speed = elapsed > 0 ? distance / elapsed : 0
+        let gain = configuration.pointer.gain(forSpeed: speed)
+        return PointerDelta(dx: delta.dx * gain, dy: delta.dy * gain)
+    }
+
     private func scrollEffect(rawDX: Double, rawDY: Double) -> TouchpadEffect? {
         let direction = configuration.naturalScrolling ? 1.0 : -1.0
         let delta = ScrollDelta(
@@ -486,11 +636,10 @@ public final class GestureEngine {
         } else {
             elapsed = 0
         }
-        let speed = elapsed > 0 ? distance / elapsed : 0
-        let gain = configuration.pointer.gain(forSpeed: speed)
+        let scaled = pointerMovement(for: delta, elapsed: elapsed)
         let movement = PointerDelta(
-            dx: current.buffered.dx + delta.dx * gain,
-            dy: current.buffered.dy + delta.dy * gain
+            dx: current.buffered.dx + scaled.dx,
+            dy: current.buffered.dy + scaled.dy
         )
         guard movement.isFinite, movement != .zero else {
             return []
@@ -503,12 +652,13 @@ public final class GestureEngine {
             return []
         }
         if let currentChord = chord, currentChord.touches.contains(where: { $0.identifier == identifier }) {
+            let wasDragging = currentChord.isDragging
             chord = nil
             candidate = nil
             isSuppressed = !activeTouches.isEmpty
             lastCompletedClick = nil
             inertia = nil
-            return []
+            return wasDragging ? [.dragEnded] : []
         }
         if chord != nil {
             return []

@@ -74,6 +74,20 @@ public final class SessionChannel {
         }
     }
 
+    public func sendDragStart() {
+        queue.async { [weak self] in
+            guard let self, !self.cancelled, !self.finished else { return }
+            self.accept(self.session.sendDragStart())
+        }
+    }
+
+    public func sendDragEnd() {
+        queue.async { [weak self] in
+            guard let self, !self.cancelled, !self.finished else { return }
+            self.accept(self.session.sendDragEnd())
+        }
+    }
+
     private func beginLocked() {
         guard !cancelled, !finished else { return }
         beganAt = Self.now()

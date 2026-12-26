@@ -44,6 +44,8 @@ public struct ReceiverStatus: Equatable, Sendable {
 public final class ReceiverServer {
     private enum HeldButton {
         case left(PointerClickCount)
+        case dragLeft(PointerClickCount)
+        case releasingDragLeft(PointerClickCount)
         case right
     }
 
@@ -62,6 +64,7 @@ public final class ReceiverServer {
     private var pointerAccumulator = PointerMotionAccumulator()
     private var scrollAccumulator = ScrollMotionAccumulator()
     private var heldButton: HeldButton?
+    private var ignoresMotionUntilDragEnd = false
     private var observedInjectionAvailability: PointerInjectionAvailability
     private var injectionRejection: PointerInjectionFailure?
     private var running = false
@@ -110,6 +113,7 @@ public final class ReceiverServer {
         injectionRejection = nil
         pointerAccumulator.reset()
         scrollAccumulator.reset()
+        ignoresMotionUntilDragEnd = false
         running = true
         publish(ReceiverStatus(phase: .starting, injectionAvailability: availability))
         log("starting receiver \(serviceName), protocol \(TouchpadProtocol.version), key id \(credential.keyID)")
@@ -123,6 +127,7 @@ public final class ReceiverServer {
         stopAvailabilityTimerLocked()
         pointerAccumulator.reset()
         scrollAccumulator.reset()
+        ignoresMotionUntilDragEnd = false
         injectionRejection = nil
         listener?.stateUpdateHandler = nil
         listener?.newConnectionHandler = nil
@@ -280,6 +285,7 @@ public final class ReceiverServer {
         switch event {
         case .stateChanged(.connected(let info)):
             injectionRejection = nil
+            ignoresMotionUntilDragEnd = false
             pointerAccumulator.reset()
             scrollAccumulator.reset()
             let availability = pointerInjector.availability
@@ -314,10 +320,15 @@ public final class ReceiverServer {
             injectRightClick(from: channel)
         case .scroll(let delta):
             injectScroll(delta, from: channel)
+        case .dragStarted:
+            injectDragStart(from: channel)
+        case .dragEnded:
+            injectDragEnd(from: channel)
         case .stateChanged(.failed(let error)):
             pointerAccumulator.reset()
             scrollAccumulator.reset()
             injectionRejection = nil
+            ignoresMotionUntilDragEnd = false
             let availability = pointerInjector.availability
             observedInjectionAvailability = availability
             var next = status
@@ -333,7 +344,7 @@ public final class ReceiverServer {
     }
 
     private func injectPointerMove(_ delta: PointerDelta, from channel: SessionChannel) {
-        guard prepareInjection(from: channel) else { return }
+        guard prepareInjection(from: channel, allowingActiveDrag: true) else { return }
         scrollAccumulator.reset()
         let pixels = pointerAccumulator.consume(delta)
         guard !pixels.isZero else { return }
@@ -406,13 +417,66 @@ public final class ReceiverServer {
         }
     }
 
+    private func injectDragStart(from channel: SessionChannel) {
+        pointerAccumulator.reset()
+        scrollAccumulator.reset()
+        guard prepareInjection(from: channel) else { return }
+        do {
+            try pointerInjector.injectLeftButtonDown(.single)
+            heldButton = .dragLeft(.single)
+            ignoresMotionUntilDragEnd = false
+        } catch {
+            let failure = error as? PointerInjectionFailure ?? .unavailable(String(describing: error))
+            injectionRejection = failure
+            reportInjectionUnavailable(failure)
+        }
+    }
+
+    private func injectDragEnd(from channel: SessionChannel) {
+        pointerAccumulator.reset()
+        scrollAccumulator.reset()
+        guard running, activeChannel === channel, status.connectedClient != nil else {
+            return
+        }
+        let availability = pointerInjector.availability
+        if availability != observedInjectionAvailability {
+            observedInjectionAvailability = availability
+            injectionRejection = nil
+        }
+        var needsRelease = false
+        if let heldButton {
+            switch heldButton {
+            case .dragLeft(let count), .releasingDragLeft(let count):
+                self.heldButton = .releasingDragLeft(count)
+                needsRelease = true
+            case .left, .right:
+                return
+            }
+        } else if !ignoresMotionUntilDragEnd {
+            return
+        }
+        ignoresMotionUntilDragEnd = false
+        if needsRelease {
+            if case .unavailable(let failure) = availability {
+                injectionRejection = failure
+                reportInjectionUnavailable(failure)
+                return
+            }
+            if !releaseHeldButtonLocked(), !releaseHeldButtonLocked() {
+                reportInjectionUnavailable(injectionRejection ?? .unavailable("held button release failed"))
+                return
+            }
+        }
+        injectionRejection = nil
+    }
+
     private func releaseHeldButtonLocked() -> Bool {
         guard let heldButton else {
             return true
         }
         do {
             switch heldButton {
-            case .left(let count):
+            case .left(let count), .dragLeft(let count), .releasingDragLeft(let count):
                 try pointerInjector.injectLeftButtonUp(count)
             case .right:
                 try pointerInjector.injectRightButtonUp()
@@ -434,22 +498,48 @@ public final class ReceiverServer {
         }
     }
 
-    private func prepareInjection(from channel: SessionChannel) -> Bool {
+    private func prepareInjection(from channel: SessionChannel, allowingActiveDrag: Bool = false) -> Bool {
         guard running, activeChannel === channel, status.connectedClient != nil else {
             return false
         }
+        guard !ignoresMotionUntilDragEnd else {
+            return false
+        }
+        let wasAvailable = observedInjectionAvailability == .available
         let availability = pointerInjector.availability
         if availability != observedInjectionAvailability {
             observedInjectionAvailability = availability
             injectionRejection = nil
         }
-        if heldButton != nil, availability == .available {
-            if releaseHeldButtonLocked() {
-                injectionRejection = nil
-            } else {
-                reportInjectionUnavailable(injectionRejection ?? .unavailable("held button release failed"))
+        switch heldButton {
+        case .dragLeft(let count):
+            guard availability == .available else {
+                if case .unavailable(let failure) = availability {
+                    reportInjectionUnavailable(failure)
+                }
                 return false
             }
+            if allowingActiveDrag, wasAvailable {
+                break
+            }
+            if wasAvailable {
+                return false
+            }
+            ignoresMotionUntilDragEnd = true
+            heldButton = .releasingDragLeft(count)
+            _ = releaseHeldButtonLocked()
+            return false
+        case .some:
+            if availability == .available {
+                if releaseHeldButtonLocked() {
+                    injectionRejection = nil
+                } else {
+                    reportInjectionUnavailable(injectionRejection ?? .unavailable("held button release failed"))
+                    return false
+                }
+            }
+        case .none:
+            break
         }
         if let rejection = injectionRejection {
             reportInjectionUnavailable(rejection)
@@ -476,13 +566,27 @@ public final class ReceiverServer {
 
     private func refreshInjectionAvailabilityLocked() {
         guard running else { return }
+        let wasAvailable = observedInjectionAvailability == .available
         let actual = pointerInjector.availability
         if actual != observedInjectionAvailability {
             observedInjectionAvailability = actual
             injectionRejection = nil
         }
-        if heldButton != nil, actual == .available {
-            if releaseHeldButtonLocked() {
+        if let heldButton, actual == .available {
+            let shouldAttemptRelease: Bool
+            switch heldButton {
+            case .dragLeft(let count):
+                if !wasAvailable {
+                    ignoresMotionUntilDragEnd = true
+                    self.heldButton = .releasingDragLeft(count)
+                    shouldAttemptRelease = true
+                } else {
+                    shouldAttemptRelease = false
+                }
+            case .left, .releasingDragLeft, .right:
+                shouldAttemptRelease = true
+            }
+            if shouldAttemptRelease, releaseHeldButtonLocked() {
                 injectionRejection = nil
             }
         }
@@ -522,6 +626,7 @@ public final class ReceiverServer {
         pointerAccumulator.reset()
         scrollAccumulator.reset()
         injectionRejection = nil
+        ignoresMotionUntilDragEnd = false
         let availability = pointerInjector.availability
         observedInjectionAvailability = availability
         var next = status
@@ -539,6 +644,7 @@ public final class ReceiverServer {
         pointerAccumulator.reset()
         scrollAccumulator.reset()
         injectionRejection = nil
+        ignoresMotionUntilDragEnd = false
         listener?.stateUpdateHandler = nil
         listener?.newConnectionHandler = nil
         listener?.cancel()

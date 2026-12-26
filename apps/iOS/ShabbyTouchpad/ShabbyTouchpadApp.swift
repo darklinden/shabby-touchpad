@@ -77,6 +77,16 @@ final class ClientController: ObservableObject {
         client?.scroll(by: delta)
     }
 
+    func beginDrag() {
+        guard active, isConnected else { return }
+        client?.beginDrag()
+    }
+
+    func endDrag() {
+        guard active, isConnected else { return }
+        client?.endDrag()
+    }
+
     func updatePointerSensitivity(_ sensitivity: Double) {
         var updated = preferences
         updated.pointerSensitivity = sensitivity
@@ -570,6 +580,7 @@ final class TouchpadViewController: UIViewController {
     private var isSettingsOpen = false
     private var displayLink: CADisplayLink?
     private let displayLinkProxy = DisplayLinkProxy()
+    private let dragFeedback = UIImpactFeedbackGenerator(style: .medium)
 
     init(controller: ClientController) {
         self.controller = controller
@@ -651,7 +662,7 @@ final class TouchpadViewController: UIViewController {
 
     private func handle(_ samples: [TouchSample]) {
         guard !isSettingsOpen, controller.isConnected else {
-            input.cancelCurrentGesture()
+            apply(input.cancelCurrentGesture())
             stopInertiaFrames()
             return
         }
@@ -668,6 +679,9 @@ final class TouchpadViewController: UIViewController {
     private func apply(_ effects: [TouchpadEffect]) {
         for effect in effects {
             switch effect {
+            case .dragStarted:
+                controller.beginDrag()
+                dragFeedback.impactOccurred()
             case .pointerMoved(let delta):
                 controller.movePointer(by: delta)
             case .leftClick(let count):
@@ -676,12 +690,14 @@ final class TouchpadViewController: UIViewController {
                 controller.rightClick()
             case .scroll(let delta):
                 controller.scroll(by: delta)
+            case .dragEnded:
+                controller.endDrag()
             }
         }
     }
 
     private func resetTouchState() {
-        input.cancelCurrentGesture()
+        apply(input.cancelCurrentGesture())
         touchView.resetTracking()
         stopInertiaFrames()
     }
@@ -698,7 +714,7 @@ final class TouchpadViewController: UIViewController {
     private func openSettings() {
         guard !isSettingsOpen else { return }
         isSettingsOpen = true
-        input.pause()
+        apply(input.pause())
         stopInertiaFrames()
         touchView.resetTracking()
         touchView.isUserInteractionEnabled = false

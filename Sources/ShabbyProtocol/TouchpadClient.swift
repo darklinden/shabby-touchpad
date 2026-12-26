@@ -127,6 +127,28 @@ public final class TouchpadClient {
         }
     }
 
+    public func beginDrag() {
+        queue.async { [weak self] in
+            guard let self, self.running,
+                  let current = self.active,
+                  current.session.isConnected else {
+                return
+            }
+            current.channel.sendDragStart()
+        }
+    }
+
+    public func endDrag() {
+        queue.async { [weak self] in
+            guard let self, self.running,
+                  let current = self.active,
+                  current.session.isConnected else {
+                return
+            }
+            current.channel.sendDragEnd()
+        }
+    }
+
     private func startLocked() {
         guard !running else { return }
         running = true

@@ -26,6 +26,8 @@ public enum SessionEvent: Equatable, Sendable {
     case leftClick(PointerClickCount)
     case rightClick
     case scroll(ScrollDelta)
+    case dragStarted
+    case dragEnded
 }
 
 public struct SessionOutput: Sendable {
@@ -235,6 +237,24 @@ public final class SecureSession {
         return output
     }
 
+    public func sendDragStart() -> SessionOutput {
+        sendDragBoundary(.dragStart)
+    }
+
+    public func sendDragEnd() -> SessionOutput {
+        sendDragBoundary(.dragEnd)
+    }
+
+    private func sendDragBoundary(_ type: WireMessageType) -> SessionOutput {
+        var output = SessionOutput()
+        guard role == .client, case .connected = state else {
+            return output
+        }
+        transmit(type, payload: Data(), output: &output)
+        appendOutbound(to: &output)
+        return output
+    }
+
     private var isTerminal: Bool {
         switch state {
         case .failed, .closed:
@@ -401,6 +421,22 @@ public final class SecureSession {
                 }
                 let delta = try ScrollPayload.decode(envelope.payload)
                 output.events.append(.scroll(delta))
+            case WireMessageType.dragStart.rawValue:
+                guard role == .server else {
+                    throw SessionError.unexpectedMessage
+                }
+                guard envelope.payload.isEmpty else {
+                    throw SessionError.malformedFrame
+                }
+                output.events.append(.dragStarted)
+            case WireMessageType.dragEnd.rawValue:
+                guard role == .server else {
+                    throw SessionError.unexpectedMessage
+                }
+                guard envelope.payload.isEmpty else {
+                    throw SessionError.malformedFrame
+                }
+                output.events.append(.dragEnded)
             default:
                 throw SessionError.unexpectedMessage
             }

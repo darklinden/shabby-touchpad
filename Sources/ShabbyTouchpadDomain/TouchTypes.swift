@@ -61,10 +61,12 @@ public enum PointerClickCount: UInt8, Equatable, Sendable {
 }
 
 public enum TouchpadEffect: Equatable, Sendable {
+    case dragStarted
     case pointerMoved(PointerDelta)
     case leftClick(PointerClickCount)
     case rightClick
     case scroll(ScrollDelta)
+    case dragEnded
 }
 
 public struct ScrollDelta: Equatable, Sendable {
