@@ -2,6 +2,43 @@ import Foundation
 import Network
 import ShabbyTouchpadDomain
 
+public struct NetworkPathStatus: Equatable, Sendable {
+    public let isAvailable: Bool
+    public let signature: String
+
+    public init(isAvailable: Bool, signature: String) {
+        self.isAvailable = isAvailable
+        self.signature = signature
+    }
+}
+
+public protocol NetworkPathMonitoring: AnyObject {
+    var onStatusChange: ((NetworkPathStatus) -> Void)? { get set }
+    func start()
+    func stop()
+}
+
+private final class SystemNetworkPathMonitor: NetworkPathMonitoring {
+    var onStatusChange: ((NetworkPathStatus) -> Void)?
+    private let monitor = NWPathMonitor()
+
+    func start() {
+        monitor.pathUpdateHandler = { [weak self] path in
+            let available = path.status == .satisfied
+            let interfaces = path.availableInterfaces.map(\.name).sorted().joined(separator: ",")
+            self?.onStatusChange?(
+                NetworkPathStatus(isAvailable: available, signature: "\(available)|\(interfaces)")
+            )
+        }
+        monitor.start(queue: DispatchQueue(label: "dev.shabby.touchpad.path"))
+    }
+
+    func stop() {
+        monitor.pathUpdateHandler = nil
+        monitor.cancel()
+    }
+}
+
 public enum ClientFailure: Error, Equatable, Sendable {
     case credentialMissing(keyID: String?)
     case authenticationFailed(SessionError)
@@ -35,28 +72,38 @@ public final class TouchpadClient {
     private let configurationError: CredentialLoadError?
     private let sessionTiming: SessionTiming
     private let clock: () -> TimeInterval
+    private let retryDelay: TimeInterval
+    private let networkMonitorFactory: () -> any NetworkPathMonitoring
     private let queue = DispatchQueue(label: "dev.shabby.touchpad.client")
+    private let queueKey = DispatchSpecificKey<Void>()
     private var running = false
     private var snapshot = DiscoverySnapshot()
     private var active: ActiveAttempt?
     private var blockedFingerprints: [String: ClientFailure] = [:]
+    private var lockedKeyID: KeyID?
+    private var lockedFailure: ClientFailure?
     private var transportSkip: Set<String> = []
     private var retryWorkItem: DispatchWorkItem?
-    private var pathMonitor: NWPathMonitor?
-    private var lastPathSignature: String?
+    private var pathMonitor: (any NetworkPathMonitoring)?
+    private var lastPathStatus: NetworkPathStatus?
 
     public init(
         credentials: CredentialSet,
         configurationError: CredentialLoadError? = nil,
         discovery: ReceiverDiscovering = BonjourReceiverDiscovery(),
         sessionTiming: SessionTiming = .standard,
-        clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        retryDelay: TimeInterval = 2,
+        networkMonitorFactory: (() -> any NetworkPathMonitoring)? = nil
     ) {
         self.credentials = credentials
         self.configurationError = configurationError
         self.discovery = discovery
         self.sessionTiming = sessionTiming
         self.clock = clock
+        self.retryDelay = retryDelay
+        self.networkMonitorFactory = networkMonitorFactory ?? { SystemNetworkPathMonitor() }
+        queue.setSpecific(key: queueKey, value: ())
         discovery.onSnapshot = { [weak self] snapshot in
             self?.queue.async { self?.receive(snapshot) }
         }
@@ -66,14 +113,22 @@ public final class TouchpadClient {
     }
 
     public func start() {
-        queue.async { [weak self] in
-            self?.startLocked()
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            startLocked()
+        } else {
+            queue.sync {
+                startLocked()
+            }
         }
     }
 
     public func stop() {
-        queue.async { [weak self] in
-            self?.stopLocked()
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            stopLocked()
+        } else {
+            queue.sync {
+                stopLocked()
+            }
         }
     }
 
@@ -81,6 +136,8 @@ public final class TouchpadClient {
         queue.async { [weak self] in
             guard let self, self.running, self.active == nil, self.configurationError == nil else { return }
             self.blockedFingerprints.removeAll()
+            self.lockedKeyID = nil
+            self.lockedFailure = nil
             self.transportSkip.removeAll()
             self.retryWorkItem?.cancel()
             self.retryWorkItem = nil
@@ -159,9 +216,11 @@ public final class TouchpadClient {
         guard !running else { return }
         running = true
         blockedFingerprints.removeAll()
+        lockedKeyID = nil
+        lockedFailure = nil
         transportSkip.removeAll()
         snapshot = DiscoverySnapshot()
-        lastPathSignature = nil
+        lastPathStatus = nil
         if let configurationError {
             if configurationError == .missing {
                 setState(.notConfigured)
@@ -188,15 +247,18 @@ public final class TouchpadClient {
         running = false
         retryWorkItem?.cancel()
         retryWorkItem = nil
-        pathMonitor?.cancel()
+        pathMonitor?.onStatusChange = nil
+        pathMonitor?.stop()
         pathMonitor = nil
-        lastPathSignature = nil
+        lastPathStatus = nil
         active?.channel.onSessionEvent = nil
         active?.channel.onTransportFailure = nil
         active?.channel.onFinished = nil
         active?.channel.cancel()
         active = nil
         blockedFingerprints.removeAll()
+        lockedKeyID = nil
+        lockedFailure = nil
         transportSkip.removeAll()
         snapshot = DiscoverySnapshot()
         discovery.stop()
@@ -206,12 +268,6 @@ public final class TouchpadClient {
     private func receive(_ newSnapshot: DiscoverySnapshot) {
         guard running, !credentials.isEmpty else { return }
         snapshot = newSnapshot
-        let advertised = Set(newSnapshot.candidates.map(fingerprint))
-        let stillAdvertised = blockedFingerprints.filter { advertised.contains($0.key) }
-        if stillAdvertised.count != blockedFingerprints.count {
-            blockedFingerprints = stillAdvertised
-            transportSkip.removeAll()
-        }
         if active == nil {
             evaluateLocked()
         }
@@ -219,6 +275,10 @@ public final class TouchpadClient {
 
     private func discoveryFailed(_ failure: DiscoveryFailure) {
         guard running, active == nil else { return }
+        if let lockedFailure {
+            setState(.failed(lockedFailure))
+            return
+        }
         setState(.failed(.discoveryUnavailable(failure)))
         log("Bonjour discovery unavailable: \(failure)")
     }
@@ -239,12 +299,23 @@ public final class TouchpadClient {
         }
         let matching = candidates.filter { credentials.matching(keyID: $0.keyID) != nil }
         guard !matching.isEmpty else {
+            if let lockedFailure {
+                setState(.failed(lockedFailure))
+                return
+            }
             let advertised = candidates[0].keyID.rawValue
             setState(.failed(.credentialMissing(keyID: advertised)))
             log("receiver \(candidates[0].name) advertises key id \(advertised), which is not preset")
             return
         }
-        let eligible = matching.filter {
+        let allowed = lockedKeyID.map { keyID in
+            matching.filter { $0.keyID == keyID }
+        } ?? matching
+        guard !allowed.isEmpty else {
+            setState(.failed(lockedFailure ?? .authenticationFailed(.authenticationFailed)))
+            return
+        }
+        let eligible = allowed.filter {
             let ident = fingerprint($0)
             return blockedFingerprints[ident] == nil && !transportSkip.contains(ident)
         }
@@ -252,12 +323,12 @@ public final class TouchpadClient {
             connectLocked(to: candidate)
             return
         }
-        if matching.contains(where: { blockedFingerprints[fingerprint($0)] == nil && transportSkip.contains(fingerprint($0)) }) {
+        if allowed.contains(where: { blockedFingerprints[fingerprint($0)] == nil && transportSkip.contains(fingerprint($0)) }) {
             setState(.searching)
             scheduleRetryLocked()
             return
         }
-        if let failure = matching.compactMap({ blockedFingerprints[fingerprint($0)] }).first {
+        if let failure = allowed.compactMap({ blockedFingerprints[fingerprint($0)] }).first {
             setState(.failed(failure))
             return
         }
@@ -346,6 +417,8 @@ public final class TouchpadClient {
             log("session rejected for \(current.candidate.name): \(error)")
         }
         blockedFingerprints[fingerprint(current.candidate)] = failure
+        lockedKeyID = current.candidate.keyID
+        lockedFailure = failure
     }
 
     private func transportFailed(for channel: SessionChannel) {
@@ -355,6 +428,7 @@ public final class TouchpadClient {
         if case .connected = state {
             log("connection to \(current.candidate.name) was interrupted; searching again")
         }
+        restartDiscoveryLocked()
         evaluateLocked()
     }
 
@@ -376,32 +450,35 @@ public final class TouchpadClient {
             self.evaluateLocked()
         }
         retryWorkItem = work
-        queue.asyncAfter(deadline: .now() + 2, execute: work)
+        queue.asyncAfter(deadline: .now() + retryDelay, execute: work)
     }
 
     private func startPathMonitorLocked() {
-        let monitor = NWPathMonitor()
+        let monitor = networkMonitorFactory()
         pathMonitor = monitor
-        monitor.pathUpdateHandler = { [weak self] path in
-            let available = path.status == .satisfied
-            let interfaces = path.availableInterfaces.map(\.name).sorted().joined(separator: ",")
-            let signature = "\(available)|\(interfaces)"
+        monitor.onStatusChange = { [weak self] status in
             self?.queue.async {
-                self?.pathChanged(available: available, signature: signature)
+                self?.pathChanged(status)
             }
         }
-        monitor.start(queue: DispatchQueue(label: "dev.shabby.touchpad.path"))
+        monitor.start()
     }
 
-    private func pathChanged(available: Bool, signature: String) {
+    private func restartDiscoveryLocked() {
+        discovery.stop()
+        discovery.start()
+    }
+
+    private func pathChanged(_ status: NetworkPathStatus) {
         guard running else { return }
-        let previous = lastPathSignature
-        lastPathSignature = signature
-        if previous != nil, previous != signature {
-            blockedFingerprints.removeAll()
+        let previous = lastPathStatus
+        lastPathStatus = status
+        let changed = (previous != nil && previous != status) || (previous == nil && !status.isAvailable)
+        if changed {
             transportSkip.removeAll()
             retryWorkItem?.cancel()
             retryWorkItem = nil
+            snapshot = DiscoverySnapshot()
             if let current = active {
                 current.channel.onSessionEvent = nil
                 current.channel.onTransportFailure = nil
@@ -409,14 +486,29 @@ public final class TouchpadClient {
                 current.channel.cancel()
                 active = nil
             }
-            setState(available ? .searching : .failed(.discoveryUnavailable(.networkUnavailable)))
-            if available {
-                evaluateLocked()
+            if status.isAvailable {
+                if let lockedFailure {
+                    setState(.failed(lockedFailure))
+                } else {
+                    setState(.searching)
+                }
+                restartDiscoveryLocked()
+            } else {
+                discovery.stop()
+                if let lockedFailure {
+                    setState(.failed(lockedFailure))
+                } else {
+                    setState(.failed(.discoveryUnavailable(.networkUnavailable)))
+                }
             }
             return
         }
-        if !available, active == nil {
-            setState(.failed(.discoveryUnavailable(.networkUnavailable)))
+        if !status.isAvailable, active == nil {
+            if let lockedFailure {
+                setState(.failed(lockedFailure))
+            } else {
+                setState(.failed(.discoveryUnavailable(.networkUnavailable)))
+            }
         }
     }
 

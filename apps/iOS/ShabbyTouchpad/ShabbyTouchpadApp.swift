@@ -18,15 +18,15 @@ final class ClientController: ObservableObject {
     @Published private(set) var state: ClientState = .stopped
     @Published private(set) var preferences: TouchpadPreferences
     var onConnectionLost: (() -> Void)?
-    private var client: TouchpadClient?
-    private var active = false
-    private let credentials: CredentialSet
-    private let configurationError: CredentialLoadError?
+    private let session: TouchpadSession
     private let preferencesStore: TouchpadPreferencesStore
 
     init(preferencesStore: TouchpadPreferencesStore = TouchpadPreferencesStore()) {
         self.preferencesStore = preferencesStore
-        preferences = preferencesStore.load()
+        let loadedPreferences = preferencesStore.load()
+        preferences = loadedPreferences
+        let credentials: CredentialSet
+        let configurationError: CredentialLoadError?
         do {
             credentials = try PrivateDeploymentBundle.load(from: .main)
             configurationError = nil
@@ -37,17 +37,76 @@ final class ClientController: ObservableObject {
             credentials = .empty
             configurationError = .malformed
         }
+        let client = TouchpadClient(
+            credentials: credentials,
+            configurationError: configurationError,
+            discovery: BonjourReceiverDiscovery()
+        )
+        client.onLog = { message in
+            print("[client] \(message)")
+        }
+        let touchSession = TouchpadSession(client: client, preferences: loadedPreferences)
+        session = touchSession
+        touchSession.onStateChange = { [weak self] state in
+            DispatchQueue.main.async {
+                guard let self, self.session.state == state else { return }
+                if self.state != state {
+                    self.state = state
+                }
+            }
+        }
+        touchSession.onInputInvalidated = { [weak self] in
+            DispatchQueue.main.async {
+                self?.onConnectionLost?()
+            }
+        }
     }
 
     func handleScenePhase(_ phase: ScenePhase) {
         switch phase {
         case .active:
-            activate()
+            session.handle(.foreground)
         case .inactive, .background:
-            deactivate()
+            session.handle(phase == .background ? .background : .interruption)
         @unknown default:
-            deactivate()
+            session.handle(.interruption)
         }
+        publishCurrentState()
+    }
+
+    func handleWillTerminate() {
+        session.handle(.termination)
+        publishCurrentState()
+    }
+
+    func handleRotation() {
+        session.handle(.rotation)
+    }
+
+    func openSettings() {
+        session.handle(.openSettings)
+    }
+
+    func closeSettings() {
+        session.handle(.closeSettings)
+    }
+
+    @discardableResult
+    func handleTouch(_ samples: [TouchSample]) -> [TouchpadEffect] {
+        session.handle(samples)
+    }
+
+    @discardableResult
+    func advanceTouch(to timestamp: TimeInterval) -> [TouchpadEffect] {
+        session.advance(to: timestamp)
+    }
+
+    func updateTouchSurface(_ surface: TouchSurface?) {
+        session.updateSurface(surface)
+    }
+
+    var isTouchInertiaActive: Bool {
+        session.isInertiaActive
     }
 
     var isConnected: Bool {
@@ -55,36 +114,6 @@ final class ClientController: ObservableObject {
             return true
         }
         return false
-    }
-
-    func movePointer(by delta: PointerDelta) {
-        guard active, isConnected else { return }
-        client?.movePointer(by: delta)
-    }
-
-    func leftClick(_ count: PointerClickCount) {
-        guard active, isConnected else { return }
-        client?.leftClick(count)
-    }
-
-    func rightClick() {
-        guard active, isConnected else { return }
-        client?.rightClick()
-    }
-
-    func scroll(by delta: ScrollDelta) {
-        guard active, isConnected else { return }
-        client?.scroll(by: delta)
-    }
-
-    func beginDrag() {
-        guard active, isConnected else { return }
-        client?.beginDrag()
-    }
-
-    func endDrag() {
-        guard active, isConnected else { return }
-        client?.endDrag()
     }
 
     func updatePointerSensitivity(_ sensitivity: Double) {
@@ -102,40 +131,14 @@ final class ClientController: ObservableObject {
     private func updatePreferences(_ updated: TouchpadPreferences) {
         preferencesStore.save(updated)
         preferences = preferencesStore.load()
+        session.updatePreferences(preferences)
     }
 
-    private func activate() {
-        if client == nil {
-            let discovery = BonjourReceiverDiscovery()
-            let newClient = TouchpadClient(
-                credentials: credentials,
-                configurationError: configurationError,
-                discovery: discovery
-            )
-            newClient.onStateChange = { [weak self] state in
-                DispatchQueue.main.async {
-                    guard let self, self.active else { return }
-                    self.state = state
-                    if !self.isConnected {
-                        self.onConnectionLost?()
-                    }
-                }
-            }
-            newClient.onLog = { message in
-                print("[client] \(message)")
-            }
-            client = newClient
+    private func publishCurrentState() {
+        let current = session.state
+        if state != current {
+            state = current
         }
-        active = true
-        state = .searching
-        client?.start()
-    }
-
-    private func deactivate() {
-        active = false
-        client?.stop()
-        state = .stopped
-        onConnectionLost?()
     }
 }
 
@@ -573,7 +576,6 @@ final class TouchCaptureView: UIView {
 final class TouchpadViewController: UIViewController {
     private let controller: ClientController
     private let touchView = TouchCaptureView()
-    private let input: TouchpadInput
     private var statusHost: UIHostingController<ConnectionStatusView>?
     private let statusControl = SettingsStatusControl()
     private var settingsHost: UIHostingController<SettingsView>?
@@ -584,7 +586,6 @@ final class TouchpadViewController: UIViewController {
 
     init(controller: ClientController) {
         self.controller = controller
-        input = TouchpadInput(preferences: controller.preferences)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -607,7 +608,7 @@ final class TouchpadViewController: UIViewController {
             self?.handle(samples)
         }
         controller.onConnectionLost = { [weak self] in
-            self?.resetTouchState()
+            self?.resetTouchTracking()
         }
         let host = UIHostingController(rootView: ConnectionStatusView(controller: controller))
         host.view.backgroundColor = .clear
@@ -657,47 +658,26 @@ final class TouchpadViewController: UIViewController {
         ) else {
             return
         }
-        input.updateSurface(surface)
+        controller.updateTouchSurface(surface)
     }
 
     private func handle(_ samples: [TouchSample]) {
-        guard !isSettingsOpen, controller.isConnected else {
-            apply(input.cancelCurrentGesture())
+        guard !isSettingsOpen else {
             stopInertiaFrames()
             return
         }
-        for sample in samples {
-            apply(input.handle(sample))
+        let effects = controller.handleTouch(samples)
+        if effects.contains(.dragStarted) {
+            dragFeedback.impactOccurred()
         }
-        if input.isInertiaActive {
+        if controller.isTouchInertiaActive {
             startInertiaFrames()
         } else {
             stopInertiaFrames()
         }
     }
 
-    private func apply(_ effects: [TouchpadEffect]) {
-        for effect in effects {
-            switch effect {
-            case .dragStarted:
-                controller.beginDrag()
-                dragFeedback.impactOccurred()
-            case .pointerMoved(let delta):
-                controller.movePointer(by: delta)
-            case .leftClick(let count):
-                controller.leftClick(count)
-            case .rightClick:
-                controller.rightClick()
-            case .scroll(let delta):
-                controller.scroll(by: delta)
-            case .dragEnded:
-                controller.endDrag()
-            }
-        }
-    }
-
-    private func resetTouchState() {
-        apply(input.cancelCurrentGesture())
+    private func resetTouchTracking() {
         touchView.resetTracking()
         stopInertiaFrames()
     }
@@ -714,7 +694,7 @@ final class TouchpadViewController: UIViewController {
     private func openSettings() {
         guard !isSettingsOpen else { return }
         isSettingsOpen = true
-        apply(input.pause())
+        controller.openSettings()
         stopInertiaFrames()
         touchView.resetTracking()
         touchView.isUserInteractionEnabled = false
@@ -747,7 +727,7 @@ final class TouchpadViewController: UIViewController {
             host.removeFromParent()
             settingsHost = nil
         }
-        input.resume(with: controller.preferences)
+        controller.closeSettings()
         touchView.resetTracking()
         touchView.isUserInteractionEnabled = true
         statusControl.isEnabled = true
@@ -766,14 +746,23 @@ final class TouchpadViewController: UIViewController {
     }
 
     func displayLinkFired(_ link: CADisplayLink) {
-        guard !isSettingsOpen, controller.isConnected else {
+        guard !isSettingsOpen else {
             stopInertiaFrames()
             return
         }
-        apply(input.advance(to: link.timestamp))
-        if !input.isInertiaActive {
+        controller.advanceTouch(to: link.timestamp)
+        if !controller.isTouchInertiaActive {
             stopInertiaFrames()
         }
+    }
+
+    override func viewWillTransition(
+        to size: CGSize,
+        with coordinator: UIViewControllerTransitionCoordinator
+    ) {
+        controller.handleRotation()
+        stopInertiaFrames()
+        super.viewWillTransition(to: size, with: coordinator)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -827,6 +816,15 @@ struct ShabbyTouchpadIOSApp: App {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     controller.handleScenePhase(phase)
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
+                    controller.handleWillTerminate()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                    controller.handleScenePhase(.inactive)
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                    controller.handleScenePhase(.background)
                 }
         }
     }

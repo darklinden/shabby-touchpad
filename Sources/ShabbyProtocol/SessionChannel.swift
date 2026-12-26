@@ -78,6 +78,7 @@ public final class SessionChannel {
     private let transport: any SessionTransport
     private let session: SecureSession
     private let queue: DispatchQueue
+    private let queueKey = DispatchSpecificKey<Void>()
     private let connectionTimeout: TimeInterval
     private let timing: SessionTiming
     private let clock: () -> TimeInterval
@@ -122,6 +123,7 @@ public final class SessionChannel {
         self.timing = timing
         self.clock = clock
         self.maximumInFlightSends = max(1, maximumInFlightSends)
+        queue.setSpecific(key: queueKey, value: ())
     }
 
     deinit {
@@ -136,8 +138,12 @@ public final class SessionChannel {
     }
 
     public func cancel() {
-        queue.async { [weak self] in
-            self?.cancelLocked()
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            cancelLocked()
+        } else {
+            queue.sync {
+                cancelLocked()
+            }
         }
     }
 

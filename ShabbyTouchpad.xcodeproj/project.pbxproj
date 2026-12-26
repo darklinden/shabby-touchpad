@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A108A108A108A108A108A102 /* LifecycleFailSafeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A108A108A108A108A108A101 /* LifecycleFailSafeTests.swift */; };
+		A108A108A108A108A108A104 /* TouchpadSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A108A108A108A108A108A103 /* TouchpadSession.swift */; };
+		A108A108A108A108A108A105 /* TouchpadSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A108A108A108A108A108A103 /* TouchpadSession.swift */; };
 		01ACA893953A8A46A9F249D4 /* PointerInjecting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B9E0D52A3BADC91B2A4BB82 /* PointerInjecting.swift */; };
 		0A24D47C4FBF299500797876 /* ShabbyTouchpadDomainIOS.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3DBA353F53B38A6DEDF5656F /* ShabbyTouchpadDomainIOS.framework */; };
 		0E328BC6C472357663030826 /* CredentialFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34614F40081F1B77D1533FE2 /* CredentialFiles.swift */; };
@@ -226,6 +229,8 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		A108A108A108A108A108A101 /* LifecycleFailSafeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LifecycleFailSafeTests.swift; sourceTree = "<group>"; };
+		A108A108A108A108A108A103 /* TouchpadSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchpadSession.swift; sourceTree = "<group>"; };
 		0283A0BD03569238A905DF80 /* ShabbyProtocol.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = ShabbyProtocol.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		13CAB542871CE6B2C964F135 /* SecuritySessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecuritySessionTests.swift; sourceTree = "<group>"; };
 		19D78517BD0E288D66AE1299 /* libCTLSCoreIOS.a */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = archive.ar; path = libCTLSCoreIOS.a; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -412,6 +417,7 @@
 				AF5F4AD87A717B832A10E908 /* DiscoveryAndCredentialTests.swift */,
 				281E4D07C91F24032AADC2C0 /* GestureConfigurationTests.swift */,
 				944C9E30F642C61B7CE9C436 /* GestureEngineTests.swift */,
+				A108A108A108A108A108A101 /* LifecycleFailSafeTests.swift */,
 				AA31EA2F1030817649A822DC /* MacPointerInjectionSmokeTests.swift */,
 				5F9A25D9948D6A0E79356BB7 /* PalmAndOwnershipTests.swift */,
 				74B3495D56BD7E8EA2ACE77E /* PointerMotionAccumulatorTests.swift */,
@@ -450,6 +456,7 @@
 				6E0A2A31DEA5B04E04975E60 /* SessionError.swift */,
 				F985109E5B178A36201F1EFF /* TLSConnection.swift */,
 				43274E132733B8C56C4B6AEF /* TouchpadClient.swift */,
+				A108A108A108A108A108A103 /* TouchpadSession.swift */,
 				1F3C6FF607235D59298A680F /* WireProtocol.swift */,
 			);
 			path = ShabbyProtocol;
@@ -747,6 +754,7 @@
 				18180C6AE1E3166BC5F5412A /* SessionError.swift in Sources */,
 				C54B88AD847A3C8E283BDB2F /* TLSConnection.swift in Sources */,
 				28F28283F1D9D4C8F6300530 /* TouchpadClient.swift in Sources */,
+				A108A108A108A108A108A104 /* TouchpadSession.swift in Sources */,
 				2E3339BA94158032BC453974 /* WireProtocol.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -767,6 +775,7 @@
 				32A14945BE495C7A48A95417 /* DiscoveryAndCredentialTests.swift in Sources */,
 				8DA9C023E49DCE49103C53DA /* GestureConfigurationTests.swift in Sources */,
 				A2EE8A0350A27297D8045F6C /* GestureEngineTests.swift in Sources */,
+				A108A108A108A108A108A102 /* LifecycleFailSafeTests.swift in Sources */,
 				FF106B3FF4939487308BB2DE /* MacPointerInjectionSmokeTests.swift in Sources */,
 				93C9F3CA2B1659E081C0B0F5 /* PalmAndOwnershipTests.swift in Sources */,
 				8B7D5AEEFAA64188E0B8CAF7 /* PointerMotionAccumulatorTests.swift in Sources */,
@@ -805,6 +814,7 @@
 				A68D7DDD2429F1A3AFCF014D /* SessionError.swift in Sources */,
 				D54507159DF35EB782C1EC0B /* TLSConnection.swift in Sources */,
 				E2035AC0DF7F35AE74F52219 /* TouchpadClient.swift in Sources */,
+				A108A108A108A108A108A105 /* TouchpadSession.swift in Sources */,
 				5956D94BCC47E67EEBA3A376 /* WireProtocol.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

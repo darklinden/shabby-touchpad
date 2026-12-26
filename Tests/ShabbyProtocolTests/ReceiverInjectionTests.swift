@@ -695,6 +695,126 @@ final class ReceiverInjectionTests: XCTestCase {
         injector.onInjection = nil
     }
 
+    func testDragMotionInjectionFailureImmediatelyReleasesHeldLeftButton() throws {
+        let injector = RecordingPointerInjector()
+        let (server, client, _) = try connectedHarness(
+            serviceName: "Drag Injection Failure Receiver",
+            injector: injector
+        )
+        defer {
+            client.stop()
+            server.stop()
+        }
+        let pressedAndMoved = expectation(description: "drag press and first move injected")
+        pressedAndMoved.expectedFulfillmentCount = 2
+        injector.onInjection = { pressedAndMoved.fulfill() }
+        client.beginDrag()
+        client.movePointer(by: PointerDelta(dx: 4, dy: -2))
+        wait(for: [pressedAndMoved], timeout: 3)
+        injector.onInjection = nil
+
+        let down: RecordedPointerInjection = .leftButtonDown(.single)
+        let firstMove: RecordedPointerInjection = .move(PointerPixelDelta(dx: 4, dy: -2))
+        let rejectedMove: RecordedPointerInjection = .move(PointerPixelDelta(dx: 7, dy: 3))
+        let up: RecordedPointerInjection = .leftButtonUp(.single)
+        let releasedAfterFailure = expectation(description: "failed drag motion releases the held left button")
+        injector.onInjection = {
+            if injector.attemptedCommandList.contains(up) {
+                releasedAfterFailure.fulfill()
+            }
+        }
+        injector.failInjections(after: 0, count: 1, with: .systemRejected)
+        client.movePointer(by: PointerDelta(dx: 7, dy: 3))
+        wait(for: [releasedAfterFailure], timeout: 3)
+        injector.onInjection = nil
+
+        XCTAssertEqual(injector.attemptedCommandList, [down, firstMove, rejectedMove, up])
+        XCTAssertEqual(injector.commands, [down, firstMove, up])
+        XCTAssertEqual(server.status.phase, .injectionUnavailable(.systemRejected))
+        XCTAssertTrue(server.status.connectedClient != nil)
+
+        client.movePointer(by: PointerDelta(dx: 8, dy: 8))
+        Thread.sleep(forTimeInterval: 0.15)
+        XCTAssertEqual(injector.attemptedCommandList, [down, firstMove, rejectedMove, up])
+
+        let restored = expectation(description: "ended drag restores availability without another release")
+        server.onStatusChange = { status in
+            if status.phase == .connected {
+                restored.fulfill()
+            }
+        }
+        client.endDrag()
+        wait(for: [restored], timeout: 3)
+        XCTAssertEqual(injector.attemptedCommandList, [down, firstMove, rejectedMove, up])
+        XCTAssertEqual(injector.commands, [down, firstMove, up])
+
+        let nextMove = expectation(description: "ordinary motion resumes after the failed drag ends")
+        injector.onInjection = { nextMove.fulfill() }
+        client.movePointer(by: PointerDelta(dx: 2, dy: 1))
+        wait(for: [nextMove], timeout: 3)
+        injector.onInjection = nil
+        XCTAssertEqual(
+            injector.commands,
+            [down, firstMove, up, .move(PointerPixelDelta(dx: 2, dy: 1))]
+        )
+    }
+
+    func testDragMotionFailureAlsoFailsReleaseAndRetriesUntilSuccessfulOnce() throws {
+        let injector = RecordingPointerInjector()
+        let (server, client, _) = try connectedHarness(
+            serviceName: "Drag Double Failure Receiver",
+            injector: injector
+        )
+        defer {
+            client.stop()
+            server.stop()
+        }
+        let pressedAndMoved = expectation(description: "drag press and first move injected")
+        pressedAndMoved.expectedFulfillmentCount = 2
+        injector.onInjection = { pressedAndMoved.fulfill() }
+        client.beginDrag()
+        client.movePointer(by: PointerDelta(dx: 3, dy: -1))
+        wait(for: [pressedAndMoved], timeout: 3)
+        injector.onInjection = nil
+
+        let down: RecordedPointerInjection = .leftButtonDown(.single)
+        let firstMove: RecordedPointerInjection = .move(PointerPixelDelta(dx: 3, dy: -1))
+        let rejectedMove: RecordedPointerInjection = .move(PointerPixelDelta(dx: 5, dy: 2))
+        let up: RecordedPointerInjection = .leftButtonUp(.single)
+        injector.failInjections(after: 0, count: 3, with: .eventCreationFailed)
+        let releaseFailed = expectation(description: "failed motion and failed release become visible")
+        injector.onInjection = {
+            let attempts = injector.attemptedCommandList
+            if attempts.contains(rejectedMove), attempts.contains(up),
+               server.status.injectionAvailability == .unavailable(.eventCreationFailed) {
+                releaseFailed.fulfill()
+            }
+        }
+        client.movePointer(by: PointerDelta(dx: 5, dy: 2))
+        wait(for: [releaseFailed], timeout: 3)
+        injector.onInjection = nil
+        XCTAssertEqual(injector.commands, [down, firstMove])
+        XCTAssertEqual(server.status.phase, .injectionUnavailable(.eventCreationFailed))
+
+        let retriedRelease = expectation(description: "pending release retried to one successful up")
+        injector.onInjection = {
+            if injector.commands == [down, firstMove, up] {
+                retriedRelease.fulfill()
+            }
+        }
+        wait(for: [retriedRelease], timeout: 3)
+        injector.onInjection = nil
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(injector.commands, [down, firstMove, up])
+        XCTAssertEqual(injector.attemptedCommandList.filter { $0 == up }.count, 3)
+        XCTAssertEqual(server.status.phase, .connected)
+
+        client.endDrag()
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(injector.commands, [down, firstMove, up])
+        XCTAssertEqual(injector.attemptedCommandList.filter { $0 == up }.count, 3)
+    }
+
     func testTransientDragReleaseFailureRetriesToASingleSuccessfulUpAndRestoresOrdinaryMotion() throws {
         let (server, client, injector) = try connectedHarness(serviceName: "Drag Release Retry Receiver")
         defer {

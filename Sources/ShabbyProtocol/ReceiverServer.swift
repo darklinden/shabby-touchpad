@@ -98,11 +98,12 @@ public final class ReceiverServer {
         }
     }
 
-    public func stop() {
+    @discardableResult
+    public func stop() -> Bool {
         if DispatchQueue.getSpecific(key: queueKey) != nil {
-            stopLocked()
+            return stopLocked()
         } else {
-            queue.sync {
+            return queue.sync {
                 stopLocked()
             }
         }
@@ -114,9 +115,12 @@ public final class ReceiverServer {
             publish(ReceiverStatus(phase: .error, error: .configuration(.missing)))
             return
         }
-        let availability = pointerInjector.availability
-        observedInjectionAvailability = availability
-        injectionRejection = nil
+        let actual = pointerInjector.availability
+        observedInjectionAvailability = actual
+        if attemptReleaseHeldButtonLocked() {
+            injectionRejection = nil
+        }
+        let availability = reportedAvailabilityLocked(actual: actual)
         pointerAccumulator.reset()
         scrollAccumulator.reset()
         ignoresMotionUntilDragEnd = false
@@ -127,14 +131,17 @@ public final class ReceiverServer {
         attemptListener(on: TouchpadProtocol.preferredPort, isPreferred: true, credential: credential)
     }
 
-    private func stopLocked() {
-        attemptReleaseBeforeStoppingLocked()
+    @discardableResult
+    private func stopLocked() -> Bool {
+        _ = attemptReleaseHeldButtonLocked()
         running = false
         stopAvailabilityTimerLocked()
         pointerAccumulator.reset()
         scrollAccumulator.reset()
         ignoresMotionUntilDragEnd = false
-        injectionRejection = nil
+        if heldButton == nil {
+            injectionRejection = nil
+        }
         listener?.stateUpdateHandler = nil
         listener?.newConnectionHandler = nil
         listener?.cancel()
@@ -144,9 +151,16 @@ public final class ReceiverServer {
         activeChannel?.onFinished = nil
         activeChannel?.cancel()
         activeChannel = nil
-        if status.phase != .stopped {
-            publish(ReceiverStatus(phase: .stopped, injectionAvailability: pointerInjector.availability))
+        let actual = pointerInjector.availability
+        observedInjectionAvailability = actual
+        let next = ReceiverStatus(
+            phase: .stopped,
+            injectionAvailability: reportedAvailabilityLocked(actual: actual)
+        )
+        if next != status {
+            publish(next)
         }
+        return heldButton == nil
     }
 
     private func startAvailabilityTimerLocked() {
@@ -213,8 +227,9 @@ public final class ReceiverServer {
                 protocolVersion: Int(TouchpadProtocol.version),
                 keyID: credential.keyID
             )
-            let availability = pointerInjector.availability
-            observedInjectionAvailability = availability
+            let actual = pointerInjector.availability
+            observedInjectionAvailability = actual
+            let availability = reportedAvailabilityLocked(actual: actual)
             publish(
                 ReceiverStatus(
                     phase: .waiting,
@@ -307,18 +322,26 @@ public final class ReceiverServer {
         guard running, activeChannel === channel else { return }
         switch event {
         case .stateChanged(.connected(let info)):
-            injectionRejection = nil
             ignoresMotionUntilDragEnd = false
             pointerAccumulator.reset()
             scrollAccumulator.reset()
             let availability = pointerInjector.availability
             observedInjectionAvailability = availability
+            if heldButton != nil {
+                markDragReleasePendingLocked()
+                if availability == .available, releaseHeldButtonLocked() {
+                    injectionRejection = nil
+                }
+            } else {
+                injectionRejection = nil
+            }
+            let reported = reportedAvailabilityLocked(actual: availability)
             var next = status
             next.connectedClient = info
             next.lastClientError = nil
             next.error = nil
-            next.injectionAvailability = availability
-            switch availability {
+            next.injectionAvailability = reported
+            switch reported {
             case .available:
                 next.phase = .connected
             case .unavailable(let failure):
@@ -326,7 +349,7 @@ public final class ReceiverServer {
             }
             publish(next)
             log("connected using TLS 1.3 PSK, cipher \(info.cipherSuite), protocol \(info.protocolVersion)")
-            if case .unavailable(let failure) = availability {
+            if case .unavailable(let failure) = reported {
                 log("pointer injection unavailable: \(failure)")
             }
         case .heartbeatSent:
@@ -348,17 +371,11 @@ public final class ReceiverServer {
         case .dragEnded:
             injectDragEnd(from: channel)
         case .stateChanged(.failed(let error)):
-            releaseHeldButtonAfterSessionEndLocked()
-            let availability = pointerInjector.availability
-            observedInjectionAvailability = availability
-            let reported = reportedAvailabilityLocked(actual: availability)
-            var next = status
-            next.phase = next.advertisement == nil ? .error : .waiting
-            next.connectedClient = nil
-            next.lastClientError = error
-            next.injectionAvailability = reported
-            publish(next)
+            clientSessionEndedLocked(error: error)
             log("rejected client session: \(error)")
+        case .stateChanged(.closed):
+            clientSessionEndedLocked(error: .transportClosed)
+            log("client session closed")
         case .stateChanged:
             break
         }
@@ -375,7 +392,14 @@ public final class ReceiverServer {
             pointerAccumulator.reset()
             let failure = error as? PointerInjectionFailure ?? .unavailable(String(describing: error))
             injectionRejection = failure
-            reportInjectionUnavailable(failure)
+            if heldButton != nil {
+                if case .dragLeft = heldButton {
+                    ignoresMotionUntilDragEnd = true
+                }
+                markDragReleasePendingLocked()
+                _ = releaseHeldButtonLocked()
+            }
+            reportInjectionUnavailable(injectionRejection ?? failure)
         }
     }
 
@@ -489,6 +513,7 @@ public final class ReceiverServer {
             }
         }
         injectionRejection = nil
+        refreshInjectionAvailabilityLocked()
     }
 
     private func releaseHeldButtonLocked() -> Bool {
@@ -507,6 +532,12 @@ public final class ReceiverServer {
         } catch {
             injectionRejection = error as? PointerInjectionFailure ?? .unavailable(String(describing: error))
             return false
+        }
+    }
+
+    private func markDragReleasePendingLocked() {
+        if case .dragLeft(let count) = heldButton {
+            heldButton = .releasingDragLeft(count)
         }
     }
 
@@ -535,13 +566,16 @@ public final class ReceiverServer {
         return actual
     }
 
-    private func attemptReleaseBeforeStoppingLocked() {
-        guard heldButton != nil, pointerInjector.availability == .available else {
-            return
+    @discardableResult
+    private func attemptReleaseHeldButtonLocked() -> Bool {
+        guard let heldButton else {
+            return true
         }
-        if releaseHeldButtonLocked() {
-            injectionRejection = nil
+        markDragReleasePendingLocked()
+        guard pointerInjector.availability == .available else {
+            return false
         }
+        return releaseHeldButtonLocked()
     }
 
     private func prepareInjection(from channel: SessionChannel, allowingActiveDrag: Bool = false) -> Bool {
@@ -664,24 +698,31 @@ public final class ReceiverServer {
     private func transportFailed(for channel: SessionChannel?) {
         guard running, let channel, activeChannel === channel else { return }
         guard status.connectedClient != nil || status.phase == .connected else { return }
+        clientSessionEndedLocked(error: .transportClosed)
+        log("client transport closed")
+    }
+
+    private func clientSessionEndedLocked(error: SessionError) {
         releaseHeldButtonAfterSessionEndLocked()
         let availability = pointerInjector.availability
         observedInjectionAvailability = availability
         var next = status
         next.phase = next.advertisement == nil ? .error : .waiting
         next.connectedClient = nil
+        next.lastClientError = error
         next.injectionAvailability = reportedAvailabilityLocked(actual: availability)
         publish(next)
-        log("client transport closed")
     }
 
     private func reportListeningFailure(_ detail: String) {
-        attemptReleaseBeforeStoppingLocked()
+        _ = attemptReleaseHeldButtonLocked()
         running = false
         stopAvailabilityTimerLocked()
         pointerAccumulator.reset()
         scrollAccumulator.reset()
-        injectionRejection = nil
+        if heldButton == nil {
+            injectionRejection = nil
+        }
         ignoresMotionUntilDragEnd = false
         listener?.stateUpdateHandler = nil
         listener?.newConnectionHandler = nil
@@ -693,7 +734,7 @@ public final class ReceiverServer {
             ReceiverStatus(
                 phase: .error,
                 error: .listening(detail),
-                injectionAvailability: availability
+                injectionAvailability: reportedAvailabilityLocked(actual: availability)
             )
         )
         log(detail)
