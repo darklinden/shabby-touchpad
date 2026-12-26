@@ -1,7 +1,7 @@
 # 01 真实基线证据：发现、认证、端口回退与拒绝
 
 记录日期：2026-12-25（本机 PST）。本次部署生成的公开密钥编号为
-`98b7d0af0974496d79e1978f2ffc78da`。下文所有日志均来自实际进程、系统 `dns-sd`/`lsof` 或模拟器截图；
+`98b7d0af0974496d79e1978f2ffc78da`。下文所有日志均来自实际进程、系统 `dns-sd`/`lsof` 或设备画面采集；
 PSK 从未打印或写入本记录。原始构建日志、完整进程日志与临时构建位于被忽略的 `tmp/`、`build/`。
 
 ## 环境与结论范围
@@ -10,8 +10,8 @@ PSK 从未打印或写入本记录。原始构建日志、完整进程日志与�
 - Mac 产物：`ShabbyTouchpadMac.app`，ad-hoc hardened runtime，真实执行接收端、Bonjour 注册与 TCP/TLS 会话。
 - iOS 产物：`ShabbyTouchpad.app`，由当前源码构建，注入本次生成的私有 plist 资源，安装并在 iPhone 16 Pro 模拟器（iOS 18.3）运行。
   模拟器是原生 iOS 运行环境但**不是物理 iPhone**。
-- 物理 iPhone 12 / iOS 18.7.1：CoreDevice 显示可用、已配对，但当前 Xcode 无该团队账户与 provisioning profile。
-  两次实际签名构建均失败，所以**没有完成物理 iPhone 的签名安装、启动或真机互通验证**；详见最后一节，不将模拟器结果当作真机通过。
+- 物理 iPhone 12 / iOS 18.7.1：Xcode 登录账户后使用实际个人团队重新签名、安装并启动成功；
+  真机屏幕显示“已连接”，真实 Mac 接收端同时记录 TLS 1.3 PSK 会话，重新启动 app 后再次认证成功。详见第 7 节。
 
 ## 1. 凭证注入与公开边界
 
@@ -156,20 +156,65 @@ connected_count_after_resume=3
 `lsof` 同时确认最终 `ShabbyTou *:56767`，替换后的最终截图保存在 `docs/evidence/images/01-ios-simulator-connected.png`。
 后台取消与前台重连的真实事件见第 5 节。上述运行后测试进程已停止、模拟器已关闭。
 
-## 7. 物理 iPhone 12 的未完成项
+## 7. 物理 iPhone 12 / iOS 18.7.1 真机连接
 
-实际尝试了真机签名构建（先在受限环境，再为访问 Xcode 账户/描述文件重试）：
+首次尝试时 Xcode 尚未登录账户，且工程把团队固定为旧值 `YOUR_TEAM_ID`，构建报无账户/无描述文件。
+Xcode 登录账户后，CLI 一度仍读取旧团队；只读检查 Xcode 偏好元数据确认实际可用团队后，将 `project.yml` 与生成工程的
+`DEVELOPMENT_TEAM` 更新为 `YOUR_TEAM_ID`。未打印账户标识、密码或任何签名私钥。设备本次已上线：
 
 ```text
-xcodebuild -project ShabbyTouchpad.xcodeproj -scheme ShabbyTouchpadIOS \
-  -configuration Debug -destination 'generic/platform=iOS' \
-  -derivedDataPath build/DerivedData -allowProvisioningUpdates build
-
-error: No Accounts: Add a new account in Accounts settings. (in target 'ShabbyTouchpadIOS')
-error: No profiles for 'dev.shabby.touchpad.ios' were found: Xcode couldn't find any iOS App Development
-       provisioning profiles matching 'dev.shabby.touchpad.ios'.
+Name   Identifier                              State      Model                Fidelity
+iPhone <iPhone-UDID> (UDID)       connected  iPhone 12 (iPhone13,2) physical
+Developer Mode Status: Enabled (1)
+OS Version: 18.7.1
 ```
 
-再次运行报告 `No Account for Team "YOUR_TEAM_ID"`。设备已配对并不等于具备签名身份；未伪造/绕过签名，
-所以物理 iPhone 12 / iOS 18.7.1 上的安装、启动、首次本地网络权限、真实 Wi-Fi 握手与截图仍待在有可用 Apple 开发者账户、
-对应团队/描述文件及解锁真机的环境完成。当前已实际完成的跨设备互通是同一台真实 Mac 上的原生 Mac 接收端与原生 iOS 模拟器客户端。
+实际真机签名构建退出码 0，产物为 `build/DerivedData/Build/Products/Debug-iphoneos/ShabbyTouchpad.app`：
+
+```text
+$ xcodebuild -project ShabbyTouchpad.xcodeproj -scheme ShabbyTouchpadIOS \
+    -configuration Debug -destination 'generic/platform=iOS' \
+    -derivedDataPath build/DerivedData -allowProvisioningUpdates build
+** BUILD SUCCEEDED **
+device-build exit=0
+signed-app=1
+
+$ xcrun devicectl device install app --device <iPhone-UDID> \
+    build/DerivedData/Build/Products/Debug-iphoneos/ShabbyTouchpad.app
+App installed:
+• bundleID: dev.shabby.touchpad.ios
+device-install exit=0
+```
+
+首次进程启动请求曾返回“profile has not been explicitly trusted by the user”；在设备侧完成信任后，再次启动成功：
+
+```text
+$ xcrun devicectl device process launch --terminate-existing \
+    --device <iPhone-UDID> dev.shabby.touchpad.ios
+Launched application with dev.shabby.touchpad.ios bundle identifier.
+launch exit=0
+```
+
+`devicectl device info processes` 确认真机上运行 `ShabbyTouchpad`（新 PID `45976`）；随后真实 Mac 接收端进程日志
+`tmp/evidence/mac-app-device.log` 记录同一正式部署资源的首选端口广播、终止旧会话与重新认证：
+
+```text
+[receiver] starting receiver Shabby Touchpad 98b7d0af, protocol 1, key id 98b7d0af0974496d79e1978f2ffc78da
+[receiver] advertising service=Shabby Touchpad 98b7d0af type=_shabby-touchpad._tcp port=56767 protocol=1 kid=98b7d0af0974496d79e1978f2ffc78da
+[receiver] connected using TLS 1.3 PSK, cipher TLS_AES_256_GCM_SHA384, protocol 1
+[receiver] client transport closed
+[receiver] connected using TLS 1.3 PSK, cipher TLS_AES_256_GCM_SHA384, protocol 1
+```
+
+两次 `connected` 分别来自真机上首次成功运行的 app（PID `45963`）及随后 `--terminate-existing` 重启的新进程（PID `45976`）。
+`lsof` 确认实际 Mac 接收端 `ShabbyTou` 在 `*:56767 (LISTEN)`。在首次连接后等待超过 6 秒再次采集，物理手机仍显示“已连接”；
+接收端没有关闭/拒绝事件，直到显式重启手机 app 才关闭旧会话并完成第二次真实握手。
+
+以下是从物理 iPhone 12 的真实屏幕录制 `tmp/evidence/iphone12-connected.mp4`（2532×1170、H.264、`devicectl device capture screenrecording`）提取的原始帧：
+
+![真实 iPhone 12 连接真实 Mac 接收端后的屏幕](images/01-iphone12-connected.png)
+
+真机画面确认为横屏全屏、无系统状态栏或 Home 条，左侧绿色小圆点与“已连接”，右侧
+`TLSv1.3 · v1 · Shabby Touchpad 98b7d0af`；状态来自实际真机 socket 与 Mac 接收端日志的一致结果。
+画面顶部中央的灰色同心圆形浮层是手机/录屏侧的系统指针覆盖，不是 Shabby Touchpad 的应用控件，也不属于顶部状态胶囊。
+真机验证了正确正式凭据的发现、首选端口认证、持续心跳与显式重启重连；错误共享密钥的可见“认证失败”界面证据仍来自第 4 节同源码模拟器构建。

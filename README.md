@@ -14,7 +14,7 @@
 - `Tests/ShabbyProtocolTests`：不替换 TLS、认证或密码实现的确定性测试，以及真实本机 TCP/Bonjour 路径的集成测试。
 - `scripts/bootstrap-openssl.sh`：校验官方源码哈希并构建三平台静态 OpenSSL 的 `OpenSSL.xcframework`。
 - `scripts/provision.sh`：生成并注入一次部署的随机 256 位 PSK 与公开密钥编号。
-- [真实基线证据](docs/evidence/01-secure-lan-session.md) 与 `docs/evidence/images/` 下的模拟器截图。
+- [真实基线证据](docs/evidence/01-secure-lan-session.md) 与 `docs/evidence/images/` 下的模拟器及物理 iPhone 截图。
 
 ## 构建准备
 
@@ -76,9 +76,22 @@ open build/DerivedData/Build/Products/Debug/ShabbyTouchpadMac.app
 
 ### iOS 横屏应用
 
-在 Xcode 中打开 `ShabbyTouchpad.xcodeproj`，选择 `ShabbyTouchpadIOS` scheme。真机运行需在 Xcode 登录 Apple 开发者账户，
-并让 `DEVELOPMENT_TEAM` 与 `dev.shabby.touchpad.ios` 的签名配置匹配你的团队；也可在 `project.yml` 修改团队后重新生成。
-连接真机、信任电脑并开启 Developer Mode 后运行，首次启动需允许“本地网络”。
+在 Xcode 中打开 `ShabbyTouchpad.xcodeproj`，选择 `ShabbyTouchpadIOS` scheme。工程当前配置为已登录 Xcode 的个人团队
+`YOUR_TEAM_ID`；换用其他账户时把 `project.yml` 的 `DEVELOPMENT_TEAM` 改为对应团队后重新生成。
+连接真机、信任电脑并开启 Developer Mode，首次使用还需在设备上信任开发者证书并允许“本地网络”。
+
+物理 iPhone 签名构建、安装与启动：
+
+```bash
+xcodebuild -project ShabbyTouchpad.xcodeproj -scheme ShabbyTouchpadIOS \
+  -configuration Debug -destination 'generic/platform=iOS' \
+  -derivedDataPath build/DerivedData -allowProvisioningUpdates build
+xcrun devicectl device install app --device <iPhone-UDID> \
+  build/DerivedData/Build/Products/Debug-iphoneos/ShabbyTouchpad.app
+xcrun devicectl device process launch --device <iPhone-UDID> dev.shabby.touchpad.ios
+```
+
+上述真机签名构建需要当前登录账户可访问钥匙串与描述文件；在已登录且有对应个人团队的本机已验证。
 
 Apple Silicon 模拟器构建：
 
@@ -162,4 +175,4 @@ xcrun xctest DerivedData/Build/Products/Debug/ShabbyProtocolTests.xctest
 OpenSSL 静态归档的旧平台构建告警可能在链接时出现，不代表测试失败。
 某些受管终端上 `xcodebuild test` 自身会遇到 PTY 初始化错误；上述 `build-for-testing` + `xcrun xctest` 是已验证路径。
 
-真实基线与限制见 [证据记录](docs/evidence/01-secure-lan-session.md)。
+真实基线、物理 iPhone 12 的真机连接与限制见 [证据记录](docs/evidence/01-secure-lan-session.md)。
