@@ -64,6 +64,21 @@ macOS arm64、iOS arm64 与 iOS Simulator arm64，生成 `vendor/openssl/OpenSSL
 xcodegen generate --spec project.yml --project .
 ```
 
+准备两个 Release 构建时，可先运行一次总准备脚本：
+
+```bash
+scripts/prepare-release.sh
+```
+
+它检查 macOS、Apple Silicon、Xcode 27 与所需工具；缺少 OpenSSL 时自动调用引导脚本。签名团队按 `--team TEAM_ID`、`SHABBY_TEAM_ID`、已有本地配置、唯一有效 Apple Development 身份的次序确定，也可从已安装且已签名的 Mac app 回退识别。脚本把选中的真实 Team ID 同步写入 [project.yml](project.yml) 与生成的 `project.pbxproj`，只用于本机构建，**不要提交或推送这两处改动**；也可以直接编辑工程，但本脚本不依赖 XcodeGen。
+
+凭据方面，两端都不存在时脚本调用 `scripts/provision.sh`；两端都存在且 Mac 当前启用的公开编号在 iOS 资源中具有相同密钥时直接复用，不覆盖已有文件。只有一端存在或两端不匹配时脚本会停止并说明处理方式；`--reset-credentials` 会明确覆盖两端为全新的单钥部署，使旧安装包无法继续认证。准备完成后，只需运行下面两个 Release 构建脚本：
+
+```bash
+scripts/build-mac-release.sh
+scripts/build-ios-release.sh
+```
+
 ## 生成与注入部署凭证
 
 先退出正在运行的 Mac 接收端，然后在信任的本地终端运行：
