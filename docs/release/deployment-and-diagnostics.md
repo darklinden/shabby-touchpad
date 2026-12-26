@@ -45,12 +45,14 @@ Debug 构建用于开发，Release 验收应使用：
 ```bash
 scripts/build-mac-release.sh
 codesign --verify --deep --strict --verbose=2 \
-  build/DerivedDataReleaseMac/Build/Products/Release/ShabbyTouchpadMac.app
-open build/DerivedDataReleaseMac/Build/Products/Release/ShabbyTouchpadMac.app
+  /Applications/ShabbyTouchpadMac.app
+open /Applications/ShabbyTouchpadMac.app
 ```
 
 脚本无额外参数，使用 Release 配置、`platform=macOS,arch=arm64` 和固定 DerivedData 路径
-`build/DerivedDataReleaseMac`；成功时打印完整 app 路径，可用 `--help` 查看用法。需要自定义工程参数时，
+`build/DerivedDataReleaseMac` 构建，对构建产物和待安装副本做严格签名核验，然后安装到
+`/Applications/ShabbyTouchpadMac.app` 并输出该路径；可用 `--help` 查看用法。若同名旧进程正在运行，
+脚本会先请求它正常退出，再替换应用并重新打开；旧进程未能退出时不会替换已安装的应用。需要自定义工程参数时，
 可直接运行 `xcodebuild` 并指定所需参数。
 
 把 app 放在稳定位置再授权。它使用 Apple Development 证书签名，同一证书签名的后续重建通常保留辅助功能授权；
@@ -60,7 +62,7 @@ open build/DerivedDataReleaseMac/Build/Products/Release/ShabbyTouchpadMac.app
 
 ```bash
 scripts/verify-release.sh --mac-app \
-  "$PWD/build/DerivedDataReleaseMac/Build/Products/Release/ShabbyTouchpadMac.app"
+  "/Applications/ShabbyTouchpadMac.app"
 ```
 
 检查器从 Git 索引读取拟提交的已跟踪 blob，不以后续工作树编辑为准，也不读取你的部署文件或输出被扫描内容。所有不在 `Tests/` 下的被跟踪文件
@@ -72,20 +74,26 @@ scripts/verify-release.sh --mac-app \
 
 ### 3.2 私有 iPhone 安装包
 
-先在上一节完成本机注入，再以 Release 构建到物理设备：
+先完成本机注入，并连接已解锁、已信任此电脑且开启了 Developer Mode 的物理 iPhone，再运行：
 
 ```bash
-xcodebuild -project ShabbyTouchpad.xcodeproj -scheme ShabbyTouchpadIOS \
-  -configuration Release -destination 'generic/platform=iOS' \
-  -derivedDataPath tmp/release-ios -allowProvisioningUpdates build
-xcrun devicectl device install app --device <iPhone-UDID> \
-  tmp/release-ios/Build/Products/Release-iphoneos/ShabbyTouchpad.app
+scripts/build-ios-release.sh
+```
+
+脚本以 Release 配置、`generic/platform=iOS` 归档到 `build/DerivedDataReleaseIOS/Archives/ShabbyTouchpadIOS.xcarchive`，
+使用自动开发签名导出到 `build/ios-release/ShabbyTouchpad.ipa`，核验该 IPA 内 `Payload/ShabbyTouchpad.app` 的签名，
+再安装到目标物理 iPhone 并启动 `dev.shabby.touchpad.ios`。默认只接受唯一已配对并开机的物理 iPhone；多台时运行
+`scripts/build-ios-release.sh --device <iPhone-UDID>`，可用 `--help` 查看用法。导出后的 IPA、归档和解包安装副本放置在
+被 Git 忽略的 `build/` 下并限制为当前用户访问，其中包含部署凭据，验收后须清理到回收站，不要归档到公开位置。
+
+需要持续观察诊断日志时，可另行对已安装应用执行：
+
+```bash
 xcrun devicectl device process launch --device <iPhone-UDID> \
   --terminate-existing --console dev.shabby.touchpad.ios
 ```
 
-`tmp/release-ios/Build/Products/Release-iphoneos/ShabbyTouchpad.app` 是含部署凭据的私有安装包，验收后清理到回收站，
-不要归档到公开位置。`--console` 会持续附着到应用退出，适合观察诊断日志；不加它则正常启动横屏应用。
+`--console` 会持续附着到应用退出。
 
 首次真机安装还需在设备上信任开发者、打开开发者模式，并在首次发现时允许“本地网络”。
 

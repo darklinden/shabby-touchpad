@@ -40,7 +40,8 @@ Mac 把指针限制在活动显示器的可见范围内，抵达底边后仍可�
 - `scripts/bootstrap-openssl.sh`：校验官方源码哈希并构建三平台静态 OpenSSL 的 `OpenSSL.xcframework`。
 - `scripts/provision.sh`：生成并注入一次部署的随机 256 位 PSK 与公开密钥编号。
 - `scripts/verify-release.sh`：读取 Git 索引 blob，拒绝 `Tests/` 外被跟踪文件中的夹具定义字节、生产源码中的任意 32 字节 Base64 密钥，以及指定 Mac 发布包中的内嵌部署资源或编码夹具 PSK；只输出路径与规则结果。
-- `scripts/build-mac-release.sh`：使用 Release 配置构建 arm64 Mac 接收端到 `build/DerivedDataReleaseMac`，成功后输出 app 路径。
+- `scripts/build-mac-release.sh`：使用 Release 配置构建 arm64 Mac 接收端，核验签名后安装到 `/Applications/ShabbyTouchpadMac.app`；若旧版正在运行会先正常退出并在安装后重新打开。
+- `scripts/build-ios-release.sh`：归档并导出 Release IPA 到 `build/ios-release/ShabbyTouchpad.ipa`，再把该 IPA 中已签名的应用安装并启动到已连接的物理 iPhone；多台真机时用 `--device <UDID>` 指定。
 - `assets/app-icon.png`：用 `gen-img-grsai` 生成的极简黑白触控图标；两端 `Assets.xcassets/AppIcon.appiconset` 的图标资源均由它生成。
 - [部署与诊断指南](docs/release/deployment-and-diagnostics.md)、[最终验收与发布说明](docs/evidence/10-device-acceptance-and-release-notes.md)。
 - [真实基线证据](docs/evidence/01-secure-lan-session.md) 与 `docs/evidence/images/` 下的模拟器及物理 iPhone 截图。
@@ -128,15 +129,18 @@ Mac 目标使用当前登录账户的 Apple Development 证书与团队 `YOUR_TE
 
 无凭据、文件不可读、目录或文件权限过宽、格式无效时，应用显示“配置错误”并拒绝开始监听。
 
-上面是 Debug 开发构建；验收或日常使用应构建 Release 候选，并按[部署指南](docs/release/deployment-and-diagnostics.md)完成签名核验、
-辅助功能授权和发布凭据卫生检查：
+上面是 Debug 开发构建；验收或日常使用应构建并安装 Release 候选，再按[部署指南](docs/release/deployment-and-diagnostics.md)完成发布凭据卫生检查、
+辅助功能授权：
 
 ```bash
 scripts/build-mac-release.sh
 scripts/verify-release.sh \
-  --mac-app "$PWD/build/DerivedDataReleaseMac/Build/Products/Release/ShabbyTouchpadMac.app"
-open build/DerivedDataReleaseMac/Build/Products/Release/ShabbyTouchpadMac.app
+  --mac-app "/Applications/ShabbyTouchpadMac.app"
+open "/Applications/ShabbyTouchpadMac.app"
 ```
+
+脚本先构建到 `build/DerivedDataReleaseMac`，对构建产物和待安装副本执行严格签名核验，再替换 `/Applications/ShabbyTouchpadMac.app`；
+若此前有旧版正在运行，会正常退出旧进程并在安装后重新打开，否则只完成安装。`/Applications` 不可写或旧进程未能正常退出时不会替换已安装的应用。
 
 首次使用前须在“系统设置 → 隐私与安全性 → 辅助功能”允许 Shabby Touchpad。权限检查同时确认
 `AXIsProcessTrusted()` 与 `CGPreflightPostEventAccess()`；未授权、授权在运行中被撤销、系统无法创建事件或拒绝
@@ -155,17 +159,16 @@ open build/DerivedDataReleaseMac/Build/Products/Release/ShabbyTouchpadMac.app
 `YOUR_TEAM_ID`；换用其他账户时把 `project.yml` 的 `DEVELOPMENT_TEAM` 改为对应团队后重新生成。
 连接真机、信任电脑并开启 Developer Mode，首次使用还需在设备上信任开发者证书并允许“本地网络”。
 
-物理 iPhone 签名构建、安装与启动：
+使用 Release 发布脚本完成签名归档、IPA 导出、安装与启动：
 
 ```bash
-xcodebuild -project ShabbyTouchpad.xcodeproj -scheme ShabbyTouchpadIOS \
-  -configuration Debug -destination 'generic/platform=iOS' \
-  -derivedDataPath build/DerivedData -allowProvisioningUpdates build
-xcrun devicectl device install app --device <iPhone-UDID> \
-  build/DerivedData/Build/Products/Debug-iphoneos/ShabbyTouchpad.app
-xcrun devicectl device process launch --device <iPhone-UDID> dev.shabby.touchpad.ios
+scripts/build-ios-release.sh
 ```
 
+脚本默认选择唯一已配对并开机的物理 iPhone；多台真机已配对时用 `--help` 查看 `--device <UDID>` 用法。Release IPA 位于
+`build/ios-release/ShabbyTouchpad.ipa`，归档位于 `build/DerivedDataReleaseIOS/Archives/ShabbyTouchpadIOS.xcarchive`。
+脚本会导出并核验 IPA，解包后把其中已签名的 `ShabbyTouchpad.app` 安装到目标设备，再启动 `dev.shabby.touchpad.ios`。
+含 `PrivateDeployment.plist` 的 IPA、归档和中间产物属于私有部署产物，只保存在被 Git 忽略的 `build/` 下，不得上传或公开分发。
 上述真机签名构建需要当前登录账户可访问钥匙串与描述文件；在已登录且有对应个人团队的本机已验证。
 
 Apple Silicon 模拟器构建：
