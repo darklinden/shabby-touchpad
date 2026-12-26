@@ -8,6 +8,7 @@ public final class GestureEngine {
         let origin: TouchPoint
         let startedAt: TimeInterval
         let clickCount: PointerClickCount
+        let isPalmRejected: Bool
         var lastLocation: TouchPoint
         var lastTimestamp: TimeInterval
         var buffered: PointerDelta = .zero
@@ -57,9 +58,15 @@ public final class GestureEngine {
     private var chord: Chord?
     private var isSuppressed = false
     private var inertia: Inertia?
+    private var surface: TouchSurface?
 
-    public init(configuration: GestureConfiguration = .standard) {
+    public init(configuration: GestureConfiguration = .standard, surface: TouchSurface? = nil) {
         self.configuration = configuration
+        self.surface = surface
+    }
+
+    public func updateSurface(_ surface: TouchSurface?) {
+        self.surface = surface
     }
 
     @discardableResult
@@ -125,10 +132,26 @@ public final class GestureEngine {
             chord = nil
             inertia = nil
         } else {
-            let firstCandidate = candidate
-            candidate = nil
             lastCompletedClick = nil
-            if activeTouches.count == 2, let first = firstCandidate {
+            if chord != nil {
+                if chord?.isScrolling == true {
+                    return []
+                }
+                chord = nil
+                candidate = nil
+                isSuppressed = true
+                return []
+            }
+            if let first = candidate {
+                if first.isMoving {
+                    return []
+                }
+                guard activeTouches.count == 2 else {
+                    candidate = nil
+                    isSuppressed = true
+                    return []
+                }
+                candidate = nil
                 let synchronized = sample.timestamp >= first.startedAt
                     && sample.timestamp - first.startedAt <= configuration.twoFingerTapSyncTolerance
                 let originCentroid = centroid([
@@ -152,7 +175,7 @@ public final class GestureEngine {
                     ],
                     originCentroid: originCentroid,
                     emittedCentroid: originCentroid,
-                    isClickEligible: synchronized && !first.isMoving,
+                    isClickEligible: synchronized && !first.isMoving && first.isClickEligible,
                     lastTimestamp: max(first.startedAt, sample.timestamp),
                     samples: [CentroidSample(timestamp: sample.timestamp, point: originCentroid)]
                 )
@@ -177,6 +200,7 @@ public final class GestureEngine {
             origin: sample.location,
             startedAt: sample.timestamp,
             clickCount: clickCount,
+            isPalmRejected: surface.map { configuration.palmRejection.contains(sample.location, in: $0) } ?? false,
             lastLocation: sample.location,
             lastTimestamp: sample.timestamp
         )
@@ -192,10 +216,28 @@ public final class GestureEngine {
             chord = currentChord
             return effects
         }
-        guard activeTouches.count == 1,
-              !isSuppressed,
+        guard !isSuppressed,
               var current = candidate,
               current.identifier == sample.identifier else {
+            return []
+        }
+        guard activeTouches.count == 1 || current.isMoving else {
+            return []
+        }
+        if current.isPalmRejected {
+            current.lastLocation = sample.location
+            if sample.timestamp >= current.lastTimestamp {
+                current.lastTimestamp = sample.timestamp
+            }
+            if sample.timestamp < current.startedAt
+                || sample.timestamp - current.startedAt > configuration.clickTimeLimit
+                || hypot(
+                    sample.location.x - current.origin.x,
+                    sample.location.y - current.origin.y
+                ) > configuration.movementTolerance {
+                current.isClickEligible = false
+            }
+            candidate = current
             return []
         }
         let delta = PointerDelta(
@@ -255,15 +297,16 @@ public final class GestureEngine {
             return []
         }
         if var currentChord = chord {
-            var effects: [TouchpadEffect] = []
-            if let index = currentChord.touches.firstIndex(where: { $0.identifier == sample.identifier }) {
-                effects = updateChord(&currentChord, index: index, sample: sample)
-                currentChord.touches[index].isLifted = true
-                currentChord.hasLifted = true
+            guard let index = currentChord.touches.firstIndex(where: { $0.identifier == sample.identifier }) else {
+                return []
             }
-            if activeTouches.isEmpty {
+            let effects = updateChord(&currentChord, index: index, sample: sample)
+            currentChord.touches[index].isLifted = true
+            currentChord.hasLifted = true
+            if currentChord.touches.allSatisfy({ $0.isLifted }) {
                 chord = nil
-                isSuppressed = false
+                candidate = nil
+                isSuppressed = !activeTouches.isEmpty
                 if currentChord.isScrolling {
                     inertia = inertiaAfterRelease(of: currentChord, at: sample.timestamp)
                     return effects
@@ -280,15 +323,19 @@ public final class GestureEngine {
             }
             return []
         }
-        defer { candidate = nil }
         guard let current = candidate, current.identifier == sample.identifier else {
             return []
         }
+        candidate = nil
+        isSuppressed = !activeTouches.isEmpty
         let elapsed = max(0, sample.timestamp - current.startedAt)
         let distanceFromOrigin = hypot(
             sample.location.x - current.origin.x,
             sample.location.y - current.origin.y
         )
+        guard !current.isPalmRejected else {
+            return []
+        }
         guard sample.timestamp >= current.startedAt,
               current.isClickEligible,
               !current.isMoving,
@@ -443,18 +490,26 @@ public final class GestureEngine {
         guard activeTouches.remove(identifier) != nil else {
             return []
         }
-        if chord != nil {
+        if let currentChord = chord, currentChord.touches.contains(where: { $0.identifier == identifier }) {
             chord = nil
+            candidate = nil
             isSuppressed = !activeTouches.isEmpty
             lastCompletedClick = nil
             inertia = nil
             return []
         }
-        if candidate?.identifier == identifier {
-            candidate = nil
+        if chord != nil {
+            return []
         }
-        isSuppressed = !activeTouches.isEmpty
-        lastCompletedClick = nil
+        if let current = candidate, current.identifier == identifier {
+            candidate = nil
+            isSuppressed = !activeTouches.isEmpty
+            lastCompletedClick = nil
+            return []
+        }
+        if activeTouches.isEmpty {
+            isSuppressed = false
+        }
         return []
     }
 

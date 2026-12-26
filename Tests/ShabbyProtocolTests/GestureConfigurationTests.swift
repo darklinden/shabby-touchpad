@@ -74,5 +74,41 @@ final class GestureConfigurationTests: XCTestCase {
         XCTAssertGreaterThan(configuration.doubleClickInterval, 0)
         XCTAssertGreaterThan(configuration.pointer.baseGain, 0)
         XCTAssertGreaterThan(configuration.pointer.accelerationStrength, 0)
+        XCTAssertGreaterThan(configuration.palmRejection.sideGuardWidth, 0)
+        XCTAssertGreaterThan(configuration.palmRejection.bottomGuardHeight, 0)
+        XCTAssertTrue(configuration.palmRejection.sideGuardWidth.isFinite)
+        XCTAssertTrue(configuration.palmRejection.bottomGuardHeight.isFinite)
+    }
+
+    func testTouchSurfaceRequiresPositiveFiniteDimensions() {
+        XCTAssertThrowsError(try TouchSurface(width: 0, height: 390)) { error in
+            XCTAssertEqual(error as? GestureConfigurationError, .mustBePositive)
+        }
+        XCTAssertThrowsError(try TouchSurface(width: 844, height: -1)) { error in
+            XCTAssertEqual(error as? GestureConfigurationError, .mustBePositive)
+        }
+        XCTAssertThrowsError(try TouchSurface(width: .infinity, height: 390)) { error in
+            XCTAssertEqual(error as? GestureConfigurationError, .nonFinite)
+        }
+        XCTAssertThrowsError(try TouchSurface(width: 844, height: .nan)) { error in
+            XCTAssertEqual(error as? GestureConfigurationError, .nonFinite)
+        }
+        XCTAssertNoThrow(try TouchSurface(width: 844, height: 390))
+    }
+
+    func testPalmGuardDepthsAllowDisabledBandsButRejectNegativeAndNonFiniteValues() {
+        XCTAssertNoThrow(try PalmRejectionConfiguration(sideGuardWidth: 0, bottomGuardHeight: 0))
+        XCTAssertThrowsError(try PalmRejectionConfiguration(sideGuardWidth: -1)) { error in
+            XCTAssertEqual(error as? GestureConfigurationError, .mustBeNonnegative)
+        }
+        XCTAssertThrowsError(try PalmRejectionConfiguration(bottomGuardHeight: -0.5)) { error in
+            XCTAssertEqual(error as? GestureConfigurationError, .mustBeNonnegative)
+        }
+        XCTAssertThrowsError(try PalmRejectionConfiguration(sideGuardWidth: .nan)) { error in
+            XCTAssertEqual(error as? GestureConfigurationError, .nonFinite)
+        }
+        XCTAssertThrowsError(try PalmRejectionConfiguration(bottomGuardHeight: .infinity)) { error in
+            XCTAssertEqual(error as? GestureConfigurationError, .nonFinite)
+        }
     }
 }

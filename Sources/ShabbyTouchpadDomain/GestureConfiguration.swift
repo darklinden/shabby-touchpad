@@ -107,6 +107,45 @@ public struct ScrollConfiguration: Equatable, Sendable {
     }
 }
 
+public struct TouchSurface: Equatable, Sendable {
+    public let width: Double
+    public let height: Double
+
+    public init(width: Double, height: Double) throws {
+        guard width.isFinite, height.isFinite else {
+            throw GestureConfigurationError.nonFinite
+        }
+        guard width > 0, height > 0 else {
+            throw GestureConfigurationError.mustBePositive
+        }
+        self.width = width
+        self.height = height
+    }
+}
+
+public struct PalmRejectionConfiguration: Equatable, Sendable {
+    public static let standard = try! PalmRejectionConfiguration()
+
+    public let sideGuardWidth: Double
+    public let bottomGuardHeight: Double
+
+    public init(sideGuardWidth: Double = 24, bottomGuardHeight: Double = 24) throws {
+        guard sideGuardWidth.isFinite, bottomGuardHeight.isFinite else {
+            throw GestureConfigurationError.nonFinite
+        }
+        guard sideGuardWidth >= 0, bottomGuardHeight >= 0 else {
+            throw GestureConfigurationError.mustBeNonnegative
+        }
+        self.sideGuardWidth = sideGuardWidth
+        self.bottomGuardHeight = bottomGuardHeight
+    }
+
+    func contains(_ point: TouchPoint, in surface: TouchSurface) -> Bool {
+        (sideGuardWidth > 0 && (point.x <= sideGuardWidth || point.x >= surface.width - sideGuardWidth))
+            || (bottomGuardHeight > 0 && point.y >= surface.height - bottomGuardHeight)
+    }
+}
+
 public struct GestureConfiguration: Equatable, Sendable {
     public static let standard = try! GestureConfiguration()
 
@@ -117,6 +156,7 @@ public struct GestureConfiguration: Equatable, Sendable {
     public let doubleClickInterval: Double
     public let twoFingerTapSyncTolerance: Double
     public let naturalScrolling: Bool
+    public let palmRejection: PalmRejectionConfiguration
 
     public init(
         pointer: PointerConfiguration = .standard,
@@ -125,7 +165,8 @@ public struct GestureConfiguration: Equatable, Sendable {
         clickTimeLimit: Double = 0.25,
         doubleClickInterval: Double = 0.35,
         twoFingerTapSyncTolerance: Double = 0.15,
-        naturalScrolling: Bool = true
+        naturalScrolling: Bool = true,
+        palmRejection: PalmRejectionConfiguration = .standard
     ) throws {
         let timing = [clickTimeLimit, doubleClickInterval, twoFingerTapSyncTolerance]
         guard movementTolerance.isFinite, timing.allSatisfy(\.isFinite) else {
@@ -141,6 +182,7 @@ public struct GestureConfiguration: Equatable, Sendable {
         self.doubleClickInterval = doubleClickInterval
         self.twoFingerTapSyncTolerance = twoFingerTapSyncTolerance
         self.naturalScrolling = naturalScrolling
+        self.palmRejection = palmRejection
     }
 }
 
@@ -223,11 +265,13 @@ public final class TouchpadInput {
     public private(set) var preferences: TouchpadPreferences
     public private(set) var isPaused = false
     private var engine: GestureEngine
+    private var surface: TouchSurface?
 
-    public init(preferences: TouchpadPreferences = .standard) {
+    public init(preferences: TouchpadPreferences = .standard, surface: TouchSurface? = nil) {
         let valid = preferences.normalized
         self.preferences = valid
-        engine = GestureEngine(configuration: valid.gestureConfiguration)
+        self.surface = surface
+        engine = GestureEngine(configuration: valid.gestureConfiguration, surface: surface)
     }
 
     public var isInertiaActive: Bool {
@@ -254,15 +298,20 @@ public final class TouchpadInput {
         engine.cancel()
     }
 
+    public func cancelCurrentGesture() {
+        engine.cancel()
+    }
+
+    public func updateSurface(_ surface: TouchSurface?) {
+        self.surface = surface
+        engine.updateSurface(surface)
+    }
+
     public func resume(with preferences: TouchpadPreferences? = nil) {
         if let preferences {
             self.preferences = preferences.normalized
         }
-        engine = GestureEngine(configuration: self.preferences.gestureConfiguration)
+        engine = GestureEngine(configuration: self.preferences.gestureConfiguration, surface: surface)
         isPaused = false
-    }
-
-    public func cancelCurrentGesture() {
-        engine.cancel()
     }
 }

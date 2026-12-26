@@ -638,6 +638,17 @@ final class TouchpadViewController: UIViewController {
         displayLinkProxy.owner = self
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard let surface = try? TouchSurface(
+            width: Double(view.bounds.width),
+            height: Double(view.bounds.height)
+        ) else {
+            return
+        }
+        input.updateSurface(surface)
+    }
+
     private func handle(_ samples: [TouchSample]) {
         guard !isSettingsOpen, controller.isConnected else {
             input.cancelCurrentGesture()

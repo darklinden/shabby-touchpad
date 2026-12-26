@@ -265,7 +265,7 @@ final class GestureEngineTests: XCTestCase {
         XCTAssertEqual(fast.dy, 0)
     }
 
-    func testStableIdentityAndCompetingTouchesSuppressPointerMovement() throws {
+    func testStableIdentityKeepsEstablishedPointerMovementOwnedWhenCompetingTouchArrives() throws {
         let configuration = try GestureConfiguration(
             pointer: PointerConfiguration(
                 sensitivity: 1,
@@ -323,7 +323,7 @@ final class GestureEngineTests: XCTestCase {
                     timestamp: 0.6
                 )
             ),
-            [.scroll(ScrollDelta(dx: 32, dy: 0))]
+            [.pointerMoved(PointerDelta(dx: 32, dy: 0))]
         )
         _ = engine.handle(
             TouchSample(

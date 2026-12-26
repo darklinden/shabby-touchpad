@@ -47,6 +47,7 @@
 		8B7D5AEEFAA64188E0B8CAF7 /* PointerMotionAccumulatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74B3495D56BD7E8EA2ACE77E /* PointerMotionAccumulatorTests.swift */; };
 		8D7DCE0AAB9E537865F95547 /* ShabbyTouchpadMacApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47D93AB0A5EC3B3FC402D319 /* ShabbyTouchpadMacApp.swift */; };
 		8DA9C023E49DCE49103C53DA /* GestureConfigurationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 281E4D07C91F24032AADC2C0 /* GestureConfigurationTests.swift */; };
+		93C9F3CA2B1659E081C0B0F5 /* PalmAndOwnershipTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F9A25D9948D6A0E79356BB7 /* PalmAndOwnershipTests.swift */; };
 		954B4DD855769BEAF2F1AF92 /* AccessibilityPointerInjector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FFED061E30910C09E0FA776 /* AccessibilityPointerInjector.swift */; };
 		964E1970A5ADDF9AA2E1983F /* PointerMotionAccumulator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29538EE6513FC5AA377004A6 /* PointerMotionAccumulator.swift */; };
 		9AB3BB5D723802A62ED06EC9 /* PointerMovePayload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BF823DB5EE7059869C81E27 /* PointerMovePayload.swift */; };
@@ -249,6 +250,7 @@
 		573F2BCA6A133FD3B8A0AD18 /* TestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestSupport.swift; sourceTree = "<group>"; };
 		5E24AC0D284C959E7FEE0AF9 /* ShabbyTouchpadApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShabbyTouchpadApp.swift; sourceTree = "<group>"; };
 		5F471348B7DEF24C4F6F5B06 /* CTLSCore.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CTLSCore.h; sourceTree = "<group>"; };
+		5F9A25D9948D6A0E79356BB7 /* PalmAndOwnershipTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PalmAndOwnershipTests.swift; sourceTree = "<group>"; };
 		670D24DCD3B7684093C750FC /* TouchTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchTypes.swift; sourceTree = "<group>"; };
 		6B958E2780E5756195E45483 /* GestureConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GestureConfiguration.swift; sourceTree = "<group>"; };
 		6E0A2A31DEA5B04E04975E60 /* SessionError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionError.swift; sourceTree = "<group>"; };
@@ -411,6 +413,7 @@
 				281E4D07C91F24032AADC2C0 /* GestureConfigurationTests.swift */,
 				944C9E30F642C61B7CE9C436 /* GestureEngineTests.swift */,
 				AA31EA2F1030817649A822DC /* MacPointerInjectionSmokeTests.swift */,
+				5F9A25D9948D6A0E79356BB7 /* PalmAndOwnershipTests.swift */,
 				74B3495D56BD7E8EA2ACE77E /* PointerMotionAccumulatorTests.swift */,
 				E9441082A912E30B5A88D0D0 /* PointerProtocolTests.swift */,
 				B62B54659B8E2A6C74E296F1 /* ReceiverInjectionTests.swift */,
@@ -765,6 +768,7 @@
 				8DA9C023E49DCE49103C53DA /* GestureConfigurationTests.swift in Sources */,
 				A2EE8A0350A27297D8045F6C /* GestureEngineTests.swift in Sources */,
 				FF106B3FF4939487308BB2DE /* MacPointerInjectionSmokeTests.swift in Sources */,
+				93C9F3CA2B1659E081C0B0F5 /* PalmAndOwnershipTests.swift in Sources */,
 				8B7D5AEEFAA64188E0B8CAF7 /* PointerMotionAccumulatorTests.swift in Sources */,
 				B3152C7774A7A78AF25ED72C /* PointerProtocolTests.swift in Sources */,
 				D84C5B39D03A5104F5BC4EC8 /* ReceiverInjectionTests.swift in Sources */,
