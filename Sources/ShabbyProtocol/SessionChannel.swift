@@ -53,6 +53,13 @@ public final class SessionChannel {
         }
     }
 
+    public func sendLeftClick(_ count: PointerClickCount) {
+        queue.async { [weak self] in
+            guard let self, !self.cancelled, !self.finished else { return }
+            self.accept(self.session.sendLeftClick(count))
+        }
+    }
+
     private func beginLocked() {
         guard !cancelled, !finished else { return }
         beganAt = Self.now()

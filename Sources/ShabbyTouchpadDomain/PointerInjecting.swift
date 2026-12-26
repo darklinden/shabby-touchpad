@@ -23,4 +23,6 @@ public protocol PointerInjecting: AnyObject {
     var availability: PointerInjectionAvailability { get }
 
     func injectPointerMove(_ delta: PointerPixelDelta) throws
+    func injectLeftButtonDown(_ count: PointerClickCount) throws
+    func injectLeftButtonUp(_ count: PointerClickCount) throws
 }

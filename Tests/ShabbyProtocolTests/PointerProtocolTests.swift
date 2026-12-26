@@ -78,6 +78,100 @@ final class PointerProtocolTests: XCTestCase {
         XCTAssertTrue(harness.server.isConnected)
     }
 
+    func testLeftClicksTravelOnceThroughAuthenticatedSessionWithCountsInOrder() throws {
+        let harness = try SessionHarness()
+        harness.start()
+        harness.settle(at: 0.05)
+        let baseline = harness.events.count
+
+        let single = harness.client.sendLeftClick(.single)
+        XCTAssertFalse(single.ciphertext.isEmpty)
+        XCTAssertEqual(single.events, [])
+        harness.accept(single, from: .clientToServer)
+        harness.settle(at: 0.08)
+        let double = harness.client.sendLeftClick(.double)
+        XCTAssertFalse(double.ciphertext.isEmpty)
+        XCTAssertEqual(double.events, [])
+        harness.accept(double, from: .clientToServer)
+        harness.settle(at: 0.11)
+
+        let delivered = harness.events.dropFirst(baseline).compactMap { entry -> PointerClickCount? in
+            guard entry.0 == .serverToClient, case .leftClick(let count) = entry.1 else {
+                return nil
+            }
+            return count
+        }
+        XCTAssertEqual(delivered, [.single, .double])
+        XCTAssertTrue(harness.client.isConnected)
+        XCTAssertTrue(harness.server.isConnected)
+    }
+
+    func testLeftClicksAreOnlySentByConnectedClientRole() throws {
+        let harness = try SessionHarness()
+        let beforeConnect = harness.client.sendLeftClick(.single)
+        XCTAssertTrue(beforeConnect.ciphertext.isEmpty)
+        XCTAssertTrue(beforeConnect.events.isEmpty)
+        XCTAssertEqual(harness.client.state, .handshakingTLS)
+
+        harness.start()
+        harness.settle(at: 0.05)
+        let baseline = harness.events.count
+        let fromServer = harness.server.sendLeftClick(.double)
+        XCTAssertTrue(fromServer.ciphertext.isEmpty)
+        XCTAssertTrue(fromServer.events.isEmpty)
+        harness.settle(at: 0.1)
+        XCTAssertEqual(harness.events.count, baseline)
+
+        _ = harness.client.close()
+        let afterClose = harness.client.sendLeftClick(.double)
+        XCTAssertTrue(afterClose.ciphertext.isEmpty)
+        XCTAssertTrue(afterClose.events.isEmpty)
+    }
+
+    func testPointerClickPayloadsAcceptOnlySingleOrDoubleCounts() throws {
+        XCTAssertEqual(PointerClickPayload.encode(.single), Data([1]))
+        XCTAssertEqual(PointerClickPayload.encode(.double), Data([2]))
+        XCTAssertEqual(try PointerClickPayload.decode(Data([1])), .single)
+        XCTAssertEqual(try PointerClickPayload.decode(Data([2])), .double)
+        for invalid in [Data(), Data([0]), Data([3]), Data([1, 0])] {
+            XCTAssertThrowsError(try PointerClickPayload.decode(invalid)) { error in
+                XCTAssertEqual(error as? SessionError, .malformedFrame)
+            }
+        }
+    }
+
+    func testTamperedAndReplayedLeftClicksNeverProduceAnotherClick() throws {
+        let harness = try SessionHarness()
+        harness.start()
+        harness.settle(at: 0.05)
+        let sent = harness.client.sendLeftClick(.double)
+        var tampered = Data(sent.ciphertext.joined())
+        tampered[tampered.count - 1] ^= 0x01
+        let rejected = harness.server.receive(tampered, at: 0.1)
+        XCTAssertEqual(harness.server.state, .failed(.integrityFailure))
+        XCTAssertFalse(rejected.events.contains { event in
+            if case .leftClick = event { return true }
+            return false
+        })
+
+        let replayHarness = try SessionHarness()
+        replayHarness.start()
+        replayHarness.settle(at: 0.05)
+        let original = replayHarness.client.sendLeftClick(.single)
+        let wire = Data(original.ciphertext.joined())
+        let first = replayHarness.server.receive(wire, at: 0.1)
+        XCTAssertEqual(first.events.filter {
+            if case .leftClick = $0 { return true }
+            return false
+        }, [.leftClick(.single)])
+        let replay = replayHarness.server.receive(wire, at: 0.12)
+        XCTAssertEqual(replayHarness.server.state, .failed(.integrityFailure))
+        XCTAssertFalse(replay.events.contains { event in
+            if case .leftClick = event { return true }
+            return false
+        })
+    }
+
     func testMalformedPointerPayloadsAreRejected() throws {
         XCTAssertThrowsError(try PointerMovePayload.decode(Data())) { error in
             XCTAssertEqual(error as? SessionError, .malformedFrame)

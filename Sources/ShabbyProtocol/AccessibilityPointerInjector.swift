@@ -56,6 +56,48 @@ public final class AccessibilityPointerInjector: PointerInjecting {
         }
     }
 
+    public func injectLeftButtonDown(_ count: PointerClickCount) throws {
+        try injectLeftButton(.leftMouseDown, count: count)
+    }
+
+    public func injectLeftButtonUp(_ count: PointerClickCount) throws {
+        try injectLeftButton(.leftMouseUp, count: count)
+    }
+
+    private func injectLeftButton(_ type: CGEventType, count: PointerClickCount) throws {
+        guard availability == .available else {
+            throw PointerInjectionFailure.permissionDenied
+        }
+        guard let current = CGEvent(source: nil)?.location else {
+            throw PointerInjectionFailure.eventCreationFailed
+        }
+        guard let event = CGEvent(
+            mouseEventSource: CGEventSource(stateID: .hidSystemState),
+            mouseType: type,
+            mouseCursorPosition: current,
+            mouseButton: .left
+        ) else {
+            throw PointerInjectionFailure.eventCreationFailed
+        }
+        event.setIntegerValueField(.mouseEventButtonNumber, value: 0)
+        event.setIntegerValueField(.mouseEventClickState, value: Int64(count.rawValue))
+        event.post(tap: .cghidEventTap)
+        if type == .leftMouseUp, !Self.waitForLeftButtonRelease(timeout: 0.05) {
+            throw PointerInjectionFailure.systemRejected
+        }
+    }
+
+    private static func waitForLeftButtonRelease(timeout: TimeInterval) -> Bool {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            if !CGEventSource.buttonState(.combinedSessionState, button: .left) {
+                return true
+            }
+            usleep(250)
+        }
+        return !CGEventSource.buttonState(.combinedSessionState, button: .left)
+    }
+
     private static func waitForCursorToMove(from origin: CGPoint, timeout: TimeInterval) -> Bool {
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         while ProcessInfo.processInfo.systemUptime < deadline {

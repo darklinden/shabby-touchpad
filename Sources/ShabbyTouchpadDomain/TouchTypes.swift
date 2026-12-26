@@ -55,8 +55,14 @@ public struct TouchSample: Equatable, Sendable {
     }
 }
 
+public enum PointerClickCount: UInt8, Equatable, Sendable {
+    case single = 1
+    case double = 2
+}
+
 public enum TouchpadEffect: Equatable, Sendable {
     case pointerMoved(PointerDelta)
+    case leftClick(PointerClickCount)
 }
 
 public struct PointerPixelDelta: Equatable, Sendable {

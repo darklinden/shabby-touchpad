@@ -67,18 +67,25 @@ public struct GestureConfiguration: Equatable, Sendable {
 
     public let pointer: PointerConfiguration
     public let movementTolerance: Double
+    public let clickTimeLimit: Double
+    public let doubleClickInterval: Double
 
     public init(
         pointer: PointerConfiguration = .standard,
-        movementTolerance: Double = 6
+        movementTolerance: Double = 6,
+        clickTimeLimit: Double = 0.25,
+        doubleClickInterval: Double = 0.35
     ) throws {
-        guard movementTolerance.isFinite else {
+        let timing = [clickTimeLimit, doubleClickInterval]
+        guard movementTolerance.isFinite, timing.allSatisfy(\.isFinite) else {
             throw GestureConfigurationError.nonFinite
         }
-        guard movementTolerance > 0 else {
+        guard movementTolerance > 0, timing.allSatisfy({ $0 > 0 }) else {
             throw GestureConfigurationError.mustBePositive
         }
         self.pointer = pointer
         self.movementTolerance = movementTolerance
+        self.clickTimeLimit = clickTimeLimit
+        self.doubleClickInterval = doubleClickInterval
     }
 }

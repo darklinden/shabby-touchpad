@@ -132,8 +132,10 @@ final class ReceiverInjectionTests: XCTestCase {
         XCTAssertEqual(server.status.connectedClient?.keyID, TestCredentials.primaryID)
 
         client.movePointer(by: PointerDelta(dx: 5, dy: 5))
+        client.leftClick(.single)
         Thread.sleep(forTimeInterval: 0.2)
         XCTAssertTrue(injector.attempts.isEmpty)
+        XCTAssertTrue(injector.attemptedCommandList.isEmpty)
 
         injector.setAvailability(.available)
         wait(for: [authorized], timeout: 3)
@@ -149,9 +151,14 @@ final class ReceiverInjectionTests: XCTestCase {
         wait(for: [revoked], timeout: 3)
         XCTAssertEqual(server.status.phase, .injectionUnavailable(.permissionDenied))
         client.movePointer(by: PointerDelta(dx: -8, dy: 2))
+        client.leftClick(.double)
         Thread.sleep(forTimeInterval: 0.2)
         XCTAssertEqual(injector.attempts, [PointerPixelDelta(dx: 3, dy: 4)])
         XCTAssertEqual(injector.moves, [PointerPixelDelta(dx: 3, dy: 4)])
+        XCTAssertEqual(
+            injector.commands,
+            [.move(PointerPixelDelta(dx: 3, dy: 4))]
+        )
     }
 
     func testInjectionFailureIsVisibleAndStopsFurtherInjectionAttempts() throws {
@@ -206,6 +213,300 @@ final class ReceiverInjectionTests: XCTestCase {
         XCTAssertEqual(injector.attempts, [PointerPixelDelta(dx: 7, dy: -2)])
         XCTAssertTrue(injector.moves.isEmpty)
         injector.onInjection = nil
+    }
+
+    func testAuthenticatedClicksReachInjectorAsPairedButtonsInterleavedWithMoves() throws {
+        let injector = RecordingPointerInjector()
+        let server = ReceiverServer(
+            credentials: try primaryCredentials(),
+            serviceName: "Click Injection Receiver",
+            pointerInjector: injector
+        )
+        let ready = expectation(description: "receiver ready")
+        let connected = expectation(description: "receiver injection ready")
+        var advertisement: ReceiverAdvertisement?
+        var announcedReady = false
+        var announcedConnected = false
+        server.onStatusChange = { status in
+            if !announcedReady, status.phase == .waiting, let value = status.advertisement {
+                announcedReady = true
+                advertisement = value
+                ready.fulfill()
+            }
+            if !announcedConnected, status.phase == .connected {
+                announcedConnected = true
+                connected.fulfill()
+            }
+        }
+        server.start()
+        wait(for: [ready], timeout: 5)
+        let ad = try XCTUnwrap(advertisement)
+        let (client, discovery) = makeClient(for: ad)
+        defer {
+            client.stop()
+            server.stop()
+        }
+        connect(client, discovery: discovery, to: ad)
+        wait(for: [connected], timeout: 5)
+        XCTAssertTrue(injector.commands.isEmpty)
+
+        let delivered = expectation(description: "clicks and moves delivered in order")
+        delivered.expectedFulfillmentCount = 7
+        injector.onInjection = { delivered.fulfill() }
+        client.movePointer(by: PointerDelta(dx: 4, dy: 0))
+        client.leftClick(.single)
+        client.movePointer(by: PointerDelta(dx: -2, dy: 1))
+        client.leftClick(.double)
+        client.movePointer(by: PointerDelta(dx: 3, dy: -1))
+        wait(for: [delivered], timeout: 3)
+
+        XCTAssertEqual(
+            injector.commands,
+            [
+                .move(PointerPixelDelta(dx: 4, dy: 0)),
+                .leftButtonDown(.single),
+                .leftButtonUp(.single),
+                .move(PointerPixelDelta(dx: -2, dy: 1)),
+                .leftButtonDown(.double),
+                .leftButtonUp(.double),
+                .move(PointerPixelDelta(dx: 3, dy: -1))
+            ]
+        )
+        XCTAssertEqual(injector.attemptedCommandList, injector.commands)
+        injector.onInjection = nil
+    }
+
+    func testTransientLeftButtonUpFailureRetriesReleaseWithoutRejectingConnection() throws {
+        let injector = RecordingPointerInjector()
+        let server = ReceiverServer(
+            credentials: try primaryCredentials(),
+            serviceName: "Retry Release Receiver",
+            pointerInjector: injector
+        )
+        let ready = expectation(description: "receiver ready")
+        let connected = expectation(description: "receiver injection ready")
+        var advertisement: ReceiverAdvertisement?
+        var announcedReady = false
+        var announcedConnected = false
+        server.onStatusChange = { status in
+            if !announcedReady, status.phase == .waiting, let value = status.advertisement {
+                announcedReady = true
+                advertisement = value
+                ready.fulfill()
+            }
+            if !announcedConnected, status.phase == .connected {
+                announcedConnected = true
+                connected.fulfill()
+            }
+        }
+        server.start()
+        wait(for: [ready], timeout: 5)
+        let ad = try XCTUnwrap(advertisement)
+        let (client, discovery) = makeClient(for: ad)
+        defer {
+            client.stop()
+            server.stop()
+        }
+        connect(client, discovery: discovery, to: ad)
+        wait(for: [connected], timeout: 5)
+
+        injector.failInjections(after: 1, count: 1, with: .eventCreationFailed)
+        let retried = expectation(description: "click retries its release once")
+        retried.expectedFulfillmentCount = 3
+        injector.onInjection = { retried.fulfill() }
+        client.leftClick(.single)
+        wait(for: [retried], timeout: 3)
+
+        XCTAssertEqual(
+            injector.attemptedCommandList,
+            [.leftButtonDown(.single), .leftButtonUp(.single), .leftButtonUp(.single)]
+        )
+        XCTAssertEqual(
+            injector.commands,
+            [.leftButtonDown(.single), .leftButtonUp(.single)]
+        )
+        XCTAssertEqual(server.status.phase, .connected)
+
+        let moved = expectation(description: "motion continues after recovered release")
+        injector.onInjection = { moved.fulfill() }
+        client.movePointer(by: PointerDelta(dx: 2, dy: 0))
+        wait(for: [moved], timeout: 3)
+        XCTAssertEqual(
+            injector.commands,
+            [
+                .leftButtonDown(.single),
+                .leftButtonUp(.single),
+                .move(PointerPixelDelta(dx: 2, dy: 0))
+            ]
+        )
+        injector.onInjection = nil
+    }
+
+    func testHeldLeftButtonBlocksInputUntilAvailabilityRecoveryReleasesIt() throws {
+        let injector = RecordingPointerInjector()
+        let server = ReceiverServer(
+            credentials: try primaryCredentials(),
+            serviceName: "Held Release Receiver",
+            pointerInjector: injector
+        )
+        let ready = expectation(description: "receiver ready")
+        let connected = expectation(description: "receiver injection ready")
+        let failedRelease = expectation(description: "failed release is visible")
+        let deniedAfterFailure = expectation(description: "availability loss is visible")
+        let recovered = expectation(description: "held button released after recovery")
+        var advertisement: ReceiverAdvertisement?
+        var announcedReady = false
+        var announcedConnected = false
+        var announcedFailedRelease = false
+        var announcedDenied = false
+        var announcedRecovered = false
+        server.onStatusChange = { status in
+            if !announcedReady, status.phase == .waiting, let value = status.advertisement {
+                announcedReady = true
+                advertisement = value
+                ready.fulfill()
+            }
+            if !announcedConnected, status.phase == .connected {
+                announcedConnected = true
+                connected.fulfill()
+            }
+            if !announcedFailedRelease,
+               status.phase == .injectionUnavailable(.eventCreationFailed),
+               status.connectedClient != nil {
+                announcedFailedRelease = true
+                failedRelease.fulfill()
+            }
+            if !announcedDenied,
+               status.phase == .injectionUnavailable(.permissionDenied) {
+                announcedDenied = true
+                deniedAfterFailure.fulfill()
+            }
+            if announcedFailedRelease,
+               !announcedRecovered,
+               status.phase == .connected {
+                announcedRecovered = true
+                recovered.fulfill()
+            }
+        }
+        server.start()
+        wait(for: [ready], timeout: 5)
+        let ad = try XCTUnwrap(advertisement)
+        let (client, discovery) = makeClient(for: ad)
+        defer {
+            client.stop()
+            server.stop()
+        }
+        connect(client, discovery: discovery, to: ad)
+        wait(for: [connected], timeout: 5)
+
+        injector.failLeftButtonUp(.eventCreationFailed)
+        client.leftClick(.single)
+        wait(for: [failedRelease], timeout: 3)
+        let failedAttempts = injector.attemptedCommandList
+        XCTAssertEqual(
+            Array(failedAttempts.prefix(3)),
+            [.leftButtonDown(.single), .leftButtonUp(.single), .leftButtonUp(.single)]
+        )
+        XCTAssertTrue(failedAttempts.dropFirst(3).allSatisfy { $0 == .leftButtonUp(.single) })
+        XCTAssertEqual(injector.commands, [.leftButtonDown(.single)])
+
+        let blockedReleaseAttempt = expectation(description: "move cannot pass held button")
+        blockedReleaseAttempt.assertForOverFulfill = false
+        injector.onInjection = { blockedReleaseAttempt.fulfill() }
+        client.movePointer(by: PointerDelta(dx: 5, dy: 0))
+        wait(for: [blockedReleaseAttempt], timeout: 3)
+        injector.onInjection = nil
+        Thread.sleep(forTimeInterval: 0.05)
+        XCTAssertGreaterThanOrEqual(injector.attemptedCommandList.count, 4)
+        XCTAssertFalse(injector.attemptedCommandList.contains { command in
+            if case .move = command { return true }
+            return false
+        })
+        XCTAssertEqual(injector.commands, [.leftButtonDown(.single)])
+
+        injector.setAvailability(.unavailable(.permissionDenied))
+        wait(for: [deniedAfterFailure], timeout: 3)
+        let attemptsWhileDenied = injector.attemptedCommandList.count
+        client.movePointer(by: PointerDelta(dx: 6, dy: 0))
+        client.leftClick(.double)
+        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertEqual(injector.attemptedCommandList.count, attemptsWhileDenied)
+        XCTAssertEqual(injector.commands, [.leftButtonDown(.single)])
+
+        injector.failLeftButtonUp(nil)
+        injector.setAvailability(.available)
+        wait(for: [recovered], timeout: 3)
+        XCTAssertEqual(
+            injector.commands,
+            [.leftButtonDown(.single), .leftButtonUp(.single)]
+        )
+
+        let movedAfterRecovery = expectation(description: "motion resumes after release")
+        injector.onInjection = { movedAfterRecovery.fulfill() }
+        client.movePointer(by: PointerDelta(dx: 7, dy: 0))
+        wait(for: [movedAfterRecovery], timeout: 3)
+        XCTAssertEqual(
+            injector.commands,
+            [
+                .leftButtonDown(.single),
+                .leftButtonUp(.single),
+                .move(PointerPixelDelta(dx: 7, dy: 0))
+            ]
+        )
+        injector.onInjection = nil
+    }
+
+    func testStoppingReceiverAttemptsPendingLeftButtonRelease() throws {
+        let injector = RecordingPointerInjector()
+        let server = ReceiverServer(
+            credentials: try primaryCredentials(),
+            serviceName: "Stop Release Receiver",
+            pointerInjector: injector
+        )
+        let ready = expectation(description: "receiver ready")
+        let connected = expectation(description: "receiver injection ready")
+        let failedRelease = expectation(description: "failed release is visible")
+        var advertisement: ReceiverAdvertisement?
+        var announcedReady = false
+        var announcedConnected = false
+        var announcedFailedRelease = false
+        server.onStatusChange = { status in
+            if !announcedReady, status.phase == .waiting, let value = status.advertisement {
+                announcedReady = true
+                advertisement = value
+                ready.fulfill()
+            }
+            if !announcedConnected, status.phase == .connected {
+                announcedConnected = true
+                connected.fulfill()
+            }
+            if !announcedFailedRelease,
+               status.phase == .injectionUnavailable(.eventCreationFailed),
+               status.connectedClient != nil {
+                announcedFailedRelease = true
+                failedRelease.fulfill()
+            }
+        }
+        server.start()
+        wait(for: [ready], timeout: 5)
+        let ad = try XCTUnwrap(advertisement)
+        let (client, discovery) = makeClient(for: ad)
+        defer { client.stop() }
+        connect(client, discovery: discovery, to: ad)
+        wait(for: [connected], timeout: 5)
+
+        injector.failLeftButtonUp(.eventCreationFailed)
+        client.leftClick(.single)
+        wait(for: [failedRelease], timeout: 3)
+        XCTAssertEqual(injector.commands, [.leftButtonDown(.single)])
+
+        injector.failLeftButtonUp(nil)
+        server.stop()
+        XCTAssertEqual(
+            injector.commands,
+            [.leftButtonDown(.single), .leftButtonUp(.single)]
+        )
+        XCTAssertEqual(server.status.phase, .stopped)
     }
 
     private func primaryCredentials() throws -> CredentialSet {

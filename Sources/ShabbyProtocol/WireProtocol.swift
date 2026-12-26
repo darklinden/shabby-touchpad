@@ -13,6 +13,7 @@ public enum WireMessageType: UInt8, Sendable {
     case ping = 3
     case pong = 4
     case pointerMove = 5
+    case leftClick = 6
 }
 
 public struct WireEnvelope: Equatable, Sendable {

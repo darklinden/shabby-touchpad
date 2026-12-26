@@ -23,6 +23,7 @@ public enum SessionEvent: Equatable, Sendable {
     case heartbeatReceived(UInt64)
     case heartbeatAcknowledged(UInt64)
     case pointerMoved(PointerDelta)
+    case leftClick(PointerClickCount)
 }
 
 public struct SessionOutput: Sendable {
@@ -201,6 +202,16 @@ public final class SecureSession {
         return output
     }
 
+    public func sendLeftClick(_ count: PointerClickCount) -> SessionOutput {
+        var output = SessionOutput()
+        guard role == .client, case .connected = state else {
+            return output
+        }
+        transmit(.leftClick, payload: PointerClickPayload.encode(count), output: &output)
+        appendOutbound(to: &output)
+        return output
+    }
+
     private var isTerminal: Bool {
         switch state {
         case .failed, .closed:
@@ -347,6 +358,12 @@ public final class SecureSession {
                 }
                 let delta = try PointerMovePayload.decode(envelope.payload)
                 output.events.append(.pointerMoved(delta))
+            case WireMessageType.leftClick.rawValue:
+                guard role == .server else {
+                    throw SessionError.unexpectedMessage
+                }
+                let count = try PointerClickPayload.decode(envelope.payload)
+                output.events.append(.leftClick(count))
             default:
                 throw SessionError.unexpectedMessage
             }

@@ -33,3 +33,19 @@ enum PointerMovePayload {
         return delta
     }
 }
+
+enum PointerClickPayload {
+    static let byteCount = 1
+
+    static func encode(_ count: PointerClickCount) -> Data {
+        Data([count.rawValue])
+    }
+
+    static func decode(_ payload: Data) throws -> PointerClickCount {
+        guard payload.count == byteCount,
+              let count = PointerClickCount(rawValue: payload[payload.startIndex]) else {
+            throw SessionError.malformedFrame
+        }
+        return count
+    }
+}

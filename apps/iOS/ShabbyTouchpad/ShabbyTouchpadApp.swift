@@ -57,6 +57,11 @@ final class ClientController: ObservableObject {
         client?.movePointer(by: delta)
     }
 
+    func leftClick(_ count: PointerClickCount) {
+        guard active, isConnected else { return }
+        client?.leftClick(count)
+    }
+
     private func activate() {
         if client == nil {
             let discovery = BonjourReceiverDiscovery()
@@ -338,8 +343,11 @@ final class TouchpadViewController: UIViewController {
         }
         for sample in samples {
             for effect in gestureEngine.handle(sample) {
-                if case .pointerMoved(let delta) = effect {
+                switch effect {
+                case .pointerMoved(let delta):
                     controller.movePointer(by: delta)
+                case .leftClick(let count):
+                    controller.leftClick(count)
                 }
             }
         }

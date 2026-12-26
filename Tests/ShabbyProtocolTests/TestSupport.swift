@@ -100,12 +100,24 @@ final class SessionHarness {
     }
 }
 
+enum RecordedPointerInjection: Equatable, Sendable {
+    case move(PointerPixelDelta)
+    case leftButtonDown(PointerClickCount)
+    case leftButtonUp(PointerClickCount)
+}
+
 final class RecordingPointerInjector: PointerInjecting {
     private let lock = NSLock()
     private var currentAvailability: PointerInjectionAvailability
     private var successfulMoves: [PointerPixelDelta] = []
     private var attemptedMoves: [PointerPixelDelta] = []
+    private var successfulCommands: [RecordedPointerInjection] = []
+    private var attemptedCommands: [RecordedPointerInjection] = []
     private var injectionFailure: PointerInjectionFailure?
+    private var temporaryFailure: PointerInjectionFailure?
+    private var leftButtonUpFailure: PointerInjectionFailure?
+    private var remainingSuccessesBeforeFailure = 0
+    private var remainingTemporaryFailures = 0
     private var injectionObserver: (() -> Void)?
 
     init(
@@ -134,6 +146,18 @@ final class RecordingPointerInjector: PointerInjecting {
         return attemptedMoves
     }
 
+    var commands: [RecordedPointerInjection] {
+        lock.lock()
+        defer { lock.unlock() }
+        return successfulCommands
+    }
+
+    var attemptedCommandList: [RecordedPointerInjection] {
+        lock.lock()
+        defer { lock.unlock() }
+        return attemptedCommands
+    }
+
     var onInjection: (() -> Void)? {
         get {
             lock.lock()
@@ -159,12 +183,62 @@ final class RecordingPointerInjector: PointerInjecting {
         lock.unlock()
     }
 
-    func injectPointerMove(_ delta: PointerPixelDelta) throws {
+    func failInjections(
+        after successes: Int,
+        count: Int,
+        with failure: PointerInjectionFailure
+    ) {
         lock.lock()
-        attemptedMoves.append(delta)
-        let failure = injectionFailure
+        remainingSuccessesBeforeFailure = successes
+        remainingTemporaryFailures = count
+        temporaryFailure = count > 0 ? failure : nil
+        lock.unlock()
+    }
+
+    func failLeftButtonUp(_ failure: PointerInjectionFailure?) {
+        lock.lock()
+        leftButtonUpFailure = failure
+        lock.unlock()
+    }
+
+    func injectPointerMove(_ delta: PointerPixelDelta) throws {
+        try record(.move(delta))
+    }
+
+    func injectLeftButtonDown(_ count: PointerClickCount) throws {
+        try record(.leftButtonDown(count))
+    }
+
+    func injectLeftButtonUp(_ count: PointerClickCount) throws {
+        try record(.leftButtonUp(count))
+    }
+
+    private func record(_ command: RecordedPointerInjection) throws {
+        lock.lock()
+        attemptedCommands.append(command)
+        if case .move(let delta) = command {
+            attemptedMoves.append(delta)
+        }
+        var failure = injectionFailure
+        if failure == nil, case .leftButtonUp = command, let leftButtonUpFailure {
+            failure = leftButtonUpFailure
+        }
+        if failure == nil, remainingTemporaryFailures > 0, let temporaryFailure {
+            if remainingSuccessesBeforeFailure > 0 {
+                remainingSuccessesBeforeFailure -= 1
+            } else {
+                failure = temporaryFailure
+                remainingTemporaryFailures -= 1
+                if remainingTemporaryFailures == 0 {
+                    self.temporaryFailure = nil
+                }
+            }
+        }
         if failure == nil {
-            successfulMoves.append(delta)
+            successfulCommands.append(command)
+            if case .move(let delta) = command {
+                successfulMoves.append(delta)
+            }
         }
         let observer = injectionObserver
         lock.unlock()
