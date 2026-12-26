@@ -117,7 +117,8 @@ xcodebuild -project ShabbyTouchpad.xcodeproj -scheme ShabbyTouchpadMac \
 open build/DerivedData/Build/Products/Debug/ShabbyTouchpadMac.app
 ```
 
-Mac 目标使用当前登录账户的 Apple Development 证书与团队 `YOUR_TEAM_ID` 自动签名并启用 Hardened Runtime。这样指定要求绑定到稳定的证书身份，
+公开源码把 Mac 与 iOS 的签名团队保存为占位符 `YOUR_TEAM_ID`。首次构建前，把 `project.yml` 中两处 `DEVELOPMENT_TEAM` 改为当前登录账户的 Team ID，
+安装 XcodeGen 后重新生成工程。Mac 目标使用当前登录账户的 Apple Development 证书自动签名并启用 Hardened Runtime。这样指定要求绑定到稳定的证书身份，
 不再像 ad-hoc 构建那样每次编译都因 cdhash 改变而使既有辅助功能授权失效；同一证书签名的后续重建保留授权。首次启用，或从旧 ad-hoc 构建迁移到
 证书签名后，仍需在“系统设置 → 隐私与安全性 → 辅助功能”重新授权一次。应用仅手动启动，
 不包含登录项、守护进程或自动启动注册。点击菜单栏盾牌打开面板：显示等待、已连接、连接已断开、认证错误、
@@ -155,8 +156,8 @@ open "/Applications/ShabbyTouchpadMac.app"
 
 ### iOS 横屏应用
 
-在 Xcode 中打开 `ShabbyTouchpad.xcodeproj`，选择 `ShabbyTouchpadIOS` scheme。工程当前配置为已登录 Xcode 的个人团队
-`YOUR_TEAM_ID`；换用其他账户时把 `project.yml` 的 `DEVELOPMENT_TEAM` 改为对应团队后重新生成。
+在 Xcode 中打开 `ShabbyTouchpad.xcodeproj`，选择 `ShabbyTouchpadIOS` scheme。首次构建前须把 `project.yml` 的 `DEVELOPMENT_TEAM`
+占位符 `YOUR_TEAM_ID` 改为已有相应签名身份的团队，并重新生成工程。
 连接真机、信任电脑并开启 Developer Mode，首次使用还需在设备上信任开发者证书并允许“本地网络”。
 
 使用 Release 发布脚本完成签名归档、IPA 导出、安装与启动：
@@ -250,6 +251,13 @@ iPhone 不发送绝对触控坐标，Mac 不在接收端重复加速，只在当
 同一 `ClientController.handleScenePhase` 路径在活动前台把 `UIApplication.shared.isIdleTimerDisabled` 设为 `true`
 以禁止空闲自动熄屏；进入非活动、后台（包括锁屏、来电、控制中心与切换应用）或终止时设回 `false`，恢复系统空闲计时。
 设置页属于活动前台，保持常亮；不依赖 `UIScene` 生命周期下不会回调的旧 AppDelegate 激活方法。
+
+## 许可证
+
+本项目自身代码采用 [MIT License](LICENSE)，Copyright (c) 2026 darklinden。
+
+构建时由脚本下载并静态链接的 OpenSSL 4.1.1 是独立的第三方依赖，采用 Apache License 2.0。许可证全文、归属和分发注意事项见
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。仓库内的固定 PSK 仅为公开测试夹具，不得用于真实部署。
 
 ## 安全协议与状态机
 

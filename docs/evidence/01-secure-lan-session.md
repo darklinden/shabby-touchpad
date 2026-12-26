@@ -159,13 +159,13 @@ connected_count_after_resume=3
 
 ## 7. 物理 iPhone 12 / iOS 18.7.1 真机连接
 
-首次尝试时 Xcode 尚未登录账户，且工程把团队固定为旧值 `YOUR_TEAM_ID`，构建报无账户/无描述文件。
-Xcode 登录账户后，CLI 一度仍读取旧团队；只读检查 Xcode 偏好元数据确认实际可用团队后，将 `project.yml` 与生成工程的
-`DEVELOPMENT_TEAM` 更新为 `YOUR_TEAM_ID`。未打印账户标识、密码或任何签名私钥。设备本次已上线：
+首次尝试时 Xcode 尚未登录账户，且工程团队配置与本机账户不匹配，构建报无账户或描述文件错误。Xcode 登录账户后，
+CLI 一度仍读取旧团队配置；只读检查 Xcode 偏好元数据确认实际可用团队后，将 `project.yml` 与生成工程的
+`DEVELOPMENT_TEAM` 更新为可用团队。公开记录不保留开发者账户与团队标识，也未打印密码或任何签名私钥。设备本次已上线：
 
 ```text
 Name   Identifier                              State      Model                Fidelity
-iPhone <iPhone-UDID> (UDID)       connected  iPhone 12 (iPhone13,2) physical
+iPhone <iPhone-UDID> (UDID)                  connected  iPhone 12 (iPhone13,2) physical
 Developer Mode Status: Enabled (1)
 OS Version: 18.7.1
 ```

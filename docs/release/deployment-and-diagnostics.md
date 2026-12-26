@@ -33,7 +33,7 @@ iPhone 12／iOS 18.7.1 与当前 Mac。以下命令均在仓库根目录执行�
 3. 不要把 `tmp/` 或 `backups/` 里的副本加入 Git。需要隔离试跑时，使用
    `--mac-config PATH --ios-plist PATH` 指向仅本用户可访问的私有目录。
 
-使用自己的团队时，把 `project.yml` 中的 `DEVELOPMENT_TEAM` 改成自己的 Team ID；安装了 XcodeGen 2.49.1 后运行
+首次构建前，把 `project.yml` 中两处 `DEVELOPMENT_TEAM` 的占位符 `YOUR_TEAM_ID` 改成自己的 Apple Developer Team ID；安装了 XcodeGen 2.49.1 后运行
 `xcodegen generate --spec project.yml --project .`。直接修改生成的工程而不是 `project.yml` 会在下次生成时被覆盖。
 
 ## 3. 构建与安装发布候选
