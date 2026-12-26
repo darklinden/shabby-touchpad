@@ -53,7 +53,7 @@ public final class ReceiverServer {
     public var onLog: ((String) -> Void)?
     public private(set) var status = ReceiverStatus()
 
-    private let credentials: CredentialSet
+    private var credentials: CredentialSet
     private let serviceName: String
     private let pointerInjector: PointerInjecting
     private let queue = DispatchQueue(label: "dev.shabby.touchpad.receiver")
@@ -128,7 +128,71 @@ public final class ReceiverServer {
         publish(ReceiverStatus(phase: .starting, injectionAvailability: availability))
         log("starting receiver \(serviceName), protocol \(TouchpadProtocol.version), key id \(credential.keyID)")
         startAvailabilityTimerLocked()
-        attemptListener(on: TouchpadProtocol.preferredPort, isPreferred: true, credential: credential)
+        attemptListener(on: TouchpadProtocol.preferredPort, isPreferred: true)
+    }
+
+    @discardableResult
+    public func updateCredentials(_ updated: CredentialSet) -> Bool {
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            return updateCredentialsLocked(updated)
+        }
+        return queue.sync {
+            updateCredentialsLocked(updated)
+        }
+    }
+
+    @discardableResult
+    public func deactivateCredential(_ keyID: KeyID) -> Bool {
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            return deactivateCredentialLocked(keyID)
+        }
+        return queue.sync {
+            deactivateCredentialLocked(keyID)
+        }
+    }
+
+    private func updateCredentialsLocked(_ updated: CredentialSet) -> Bool {
+        guard let active = updated.activeCredential, !updated.entries.isEmpty else {
+            return false
+        }
+        credentials = updated
+        if running, let listener {
+            listener.service = makeService(activeKeyID: active.keyID)
+            if let current = status.advertisement {
+                var next = status
+                next.advertisement = ReceiverAdvertisement(
+                    serviceName: current.serviceName,
+                    port: current.port,
+                    protocolVersion: current.protocolVersion,
+                    keyID: active.keyID
+                )
+                publish(next)
+            }
+        }
+        log("credential configuration updated: advertising key id \(active.keyID), enabled \(updated.entries.count) credential(s)")
+        if let channel = activeChannel {
+            if let connectedKeyID = status.connectedClient?.keyID {
+                if updated.matching(keyID: connectedKeyID) == nil {
+                    log("terminating session authenticated with disabled key id \(connectedKeyID)")
+                    channel.terminate(with: .authenticationFailed)
+                }
+            }
+        }
+        return true
+    }
+
+    private func deactivateCredentialLocked(_ keyID: KeyID) -> Bool {
+        guard credentials.matching(keyID: keyID) != nil else { return false }
+        let remaining = credentials.entries.filter { $0.keyID != keyID }
+        guard !remaining.isEmpty else { return false }
+        let activeKeyID = credentials.activeKeyID == keyID ? remaining[0].keyID : credentials.activeKeyID
+        do {
+            let updated = try CredentialSet(entries: remaining, activeKeyID: activeKeyID)
+            log("deactivating public key id \(keyID)")
+            return updateCredentialsLocked(updated)
+        } catch {
+            return false
+        }
     }
 
     @discardableResult
@@ -178,8 +242,8 @@ public final class ReceiverServer {
         availabilityTimer = nil
     }
 
-    private func attemptListener(on port: UInt16?, isPreferred: Bool, credential: Credential) {
-        guard running else { return }
+    private func attemptListener(on port: UInt16?, isPreferred: Bool) {
+        guard running, let credential = credentials.activeCredential else { return }
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = false
         let endpointPort = port.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any
@@ -190,19 +254,13 @@ public final class ReceiverServer {
             reportListeningFailure("TCP listener could not be created: \(error)")
             return
         }
-        let txtRecord = BonjourTXTRecord.encode(keyID: credential.keyID)
-        listener.service = NWListener.Service(
-            name: serviceName,
-            type: TouchpadProtocol.bonjourServiceType,
-            domain: nil,
-            txtRecord: txtRecord
-        )
+        listener.service = makeService(activeKeyID: credential.keyID)
         listener.newConnectionHandler = { [weak self] connection in
             self?.accept(connection)
         }
         listener.stateUpdateHandler = { [weak self, weak listener] state in
             guard let self, let listener else { return }
-            self.listenerStateChanged(state, listener: listener, isPreferred: isPreferred, credential: credential)
+            self.listenerStateChanged(state, listener: listener, isPreferred: isPreferred)
         }
         self.listener = listener
         listener.start(queue: queue)
@@ -211,13 +269,13 @@ public final class ReceiverServer {
     private func listenerStateChanged(
         _ state: NWListener.State,
         listener: NWListener,
-        isPreferred: Bool,
-        credential: Credential
+        isPreferred: Bool
     ) {
         guard running, self.listener === listener else { return }
         switch state {
         case .ready:
-            guard let actualPort = listener.port?.rawValue, actualPort > 0 else {
+            guard let credential = credentials.activeCredential,
+                  let actualPort = listener.port?.rawValue, actualPort > 0 else {
                 reportListeningFailure("listener did not expose an actual TCP port")
                 return
             }
@@ -245,7 +303,7 @@ public final class ReceiverServer {
             listener.cancel()
             if isPreferred, Self.isAddressInUse(error) {
                 log("preferred port \(TouchpadProtocol.preferredPort) unavailable; binding another high port")
-                attemptListener(on: nil, isPreferred: false, credential: credential)
+                attemptListener(on: nil, isPreferred: false)
             } else {
                 reportListeningFailure("TCP listener failed: \(error)")
             }
@@ -256,7 +314,7 @@ public final class ReceiverServer {
                 listener.newConnectionHandler = nil
                 listener.cancel()
                 log("preferred port \(TouchpadProtocol.preferredPort) unavailable; binding another high port")
-                attemptListener(on: nil, isPreferred: false, credential: credential)
+                attemptListener(on: nil, isPreferred: false)
             } else {
                 log("listener waiting: \(error)")
             }
@@ -276,7 +334,8 @@ public final class ReceiverServer {
     }
 
     private func acceptLocked(transport: any SessionTransport) {
-        guard running, activeChannel == nil, let credential = credentials.activeCredential else {
+        let enabled = credentials.entries
+        guard running, activeChannel == nil, credentials.activeCredential != nil, !enabled.isEmpty else {
             transport.cancel()
             return
         }
@@ -284,7 +343,7 @@ public final class ReceiverServer {
         do {
             session = try SecureSession(
                 role: .server,
-                credential: credential,
+                credentials: enabled,
                 heartbeatInterval: sessionTiming.heartbeatInterval,
                 livenessTimeout: sessionTiming.livenessTimeout
             )
@@ -322,6 +381,11 @@ public final class ReceiverServer {
         guard running, activeChannel === channel else { return }
         switch event {
         case .stateChanged(.connected(let info)):
+            guard credentials.matching(keyID: info.keyID) != nil else {
+                log("rejecting completed handshake authenticated with disabled key id \(info.keyID)")
+                channel.terminate(with: .authenticationFailed)
+                return
+            }
             ignoresMotionUntilDragEnd = false
             pointerAccumulator.reset()
             scrollAccumulator.reset()
@@ -738,6 +802,15 @@ public final class ReceiverServer {
             )
         )
         log(detail)
+    }
+
+    private func makeService(activeKeyID: KeyID) -> NWListener.Service {
+        NWListener.Service(
+            name: serviceName,
+            type: TouchpadProtocol.bonjourServiceType,
+            domain: nil,
+            txtRecord: BonjourTXTRecord.encode(keyID: activeKeyID)
+        )
     }
 
     private func publish(_ newStatus: ReceiverStatus) {

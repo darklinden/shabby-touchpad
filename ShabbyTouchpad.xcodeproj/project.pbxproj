@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A09A09000000000000000001 /* KeyRingRotationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A09A09000000000000000002 /* KeyRingRotationTests.swift */; };
 		A108A108A108A108A108A102 /* LifecycleFailSafeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A108A108A108A108A108A101 /* LifecycleFailSafeTests.swift */; };
 		A108A108A108A108A108A104 /* TouchpadSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A108A108A108A108A108A103 /* TouchpadSession.swift */; };
 		A108A108A108A108A108A105 /* TouchpadSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A108A108A108A108A108A103 /* TouchpadSession.swift */; };
@@ -229,6 +230,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		A09A09000000000000000002 /* KeyRingRotationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyRingRotationTests.swift; sourceTree = "<group>"; };
 		A108A108A108A108A108A101 /* LifecycleFailSafeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LifecycleFailSafeTests.swift; sourceTree = "<group>"; };
 		A108A108A108A108A108A103 /* TouchpadSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchpadSession.swift; sourceTree = "<group>"; };
 		0283A0BD03569238A905DF80 /* ShabbyProtocol.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = ShabbyProtocol.framework; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -413,6 +415,7 @@
 		70FA22A9D446DFE03ED447CD /* ShabbyProtocolTests */ = {
 			isa = PBXGroup;
 			children = (
+				A09A09000000000000000002 /* KeyRingRotationTests.swift */,
 				BC767FAE6D37025AB0D57ECA /* ClientConnectorTests.swift */,
 				AF5F4AD87A717B832A10E908 /* DiscoveryAndCredentialTests.swift */,
 				281E4D07C91F24032AADC2C0 /* GestureConfigurationTests.swift */,
@@ -771,6 +774,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A09A09000000000000000001 /* KeyRingRotationTests.swift in Sources */,
 				DD2B39D5AE2E5520F167D98B /* ClientConnectorTests.swift in Sources */,
 				32A14945BE495C7A48A95417 /* DiscoveryAndCredentialTests.swift in Sources */,
 				8DA9C023E49DCE49103C53DA /* GestureConfigurationTests.swift in Sources */,

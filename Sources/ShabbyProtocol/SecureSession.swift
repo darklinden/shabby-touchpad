@@ -70,7 +70,7 @@ public final class SecureSession {
     }
 
     public let role: SessionRole
-    public let credentialKeyID: KeyID
+    public private(set) var credentialKeyID: KeyID
     public let protocolVersion: UInt8
     public private(set) var state: SessionState = .handshakingTLS
 
@@ -94,7 +94,7 @@ public final class SecureSession {
     private var pendingInputs: [PendingInput] = []
     private var projectedPendingFrameCount = 0
 
-    public init(
+    public convenience init(
         role: SessionRole,
         credential: Credential,
         protocolVersion: UInt8 = TouchpadProtocol.version,
@@ -102,7 +102,28 @@ public final class SecureSession {
         heartbeatInterval: TimeInterval = 1,
         livenessTimeout: TimeInterval = 5
     ) throws {
+        try self.init(
+            role: role,
+            credentials: [credential],
+            protocolVersion: protocolVersion,
+            randomBytes: randomBytes,
+            heartbeatInterval: heartbeatInterval,
+            livenessTimeout: livenessTimeout
+        )
+    }
+
+    public init(
+        role: SessionRole,
+        credentials: [Credential],
+        protocolVersion: UInt8 = TouchpadProtocol.version,
+        randomBytes: @escaping (Int) -> Data = SecureSession.systemRandomBytes,
+        heartbeatInterval: TimeInterval = 1,
+        livenessTimeout: TimeInterval = 5
+    ) throws {
         guard protocolVersion == TouchpadProtocol.version,
+              !credentials.isEmpty,
+              role == .server || credentials.count == 1,
+              Set(credentials.map(\.keyID)).count == credentials.count,
               SessionTiming(
                 heartbeatInterval: heartbeatInterval,
                 livenessTimeout: livenessTimeout
@@ -110,13 +131,13 @@ public final class SecureSession {
             throw SessionError.internalFailure
         }
         self.role = role
-        credentialKeyID = credential.keyID
+        credentialKeyID = credentials[0].keyID
         self.protocolVersion = protocolVersion
         self.randomBytes = randomBytes
         self.heartbeatInterval = heartbeatInterval
         self.livenessTimeout = livenessTimeout
         do {
-            tls = try TLSConnection(role: role, credential: credential)
+            tls = try TLSConnection(role: role, credentials: credentials)
         } catch {
             throw SessionError.internalFailure
         }
@@ -239,6 +260,13 @@ public final class SecureSession {
             state = .closed
             output.events.append(.stateChanged(.closed))
         }
+        return output
+    }
+
+    func terminate(with error: SessionError) -> SessionOutput {
+        var output = SessionOutput()
+        fail(error, output: &output)
+        appendOutbound(to: &output)
         return output
     }
 
@@ -568,6 +596,11 @@ public final class SecureSession {
             fail(.protocolMismatch, output: &output)
             return
         }
+        guard let authenticatedKeyID = tls.selectedCredentialKeyID else {
+            fail(.authenticationFailed, output: &output)
+            return
+        }
+        credentialKeyID = authenticatedKeyID
         state = .negotiatingProtocol
         output.events.append(.stateChanged(state))
         guard role == .client else { return }

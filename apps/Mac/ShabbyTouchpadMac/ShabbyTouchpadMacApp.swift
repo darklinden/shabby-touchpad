@@ -8,6 +8,9 @@ final class ReceiverController: ObservableObject {
     @Published private(set) var status = ReceiverStatus(phase: .starting)
     @Published private(set) var configurationProblem: String?
     private var server: ReceiverServer?
+    private var activeCredentials: CredentialSet?
+    private var credentialReloadTimer: Timer?
+    private var credentialReloadProblem: CredentialLoadError?
 
     init() {
         start()
@@ -132,8 +135,12 @@ final class ReceiverController: ObservableObject {
     }
 
     func start() {
+        credentialReloadTimer?.invalidate()
+        credentialReloadTimer = nil
         server?.stop()
         server = nil
+        activeCredentials = nil
+        credentialReloadProblem = nil
         configurationProblem = nil
         status = ReceiverStatus(phase: .starting)
         do {
@@ -153,8 +160,14 @@ final class ReceiverController: ObservableObject {
             receiver.onLog = { message in
                 Self.writeLog("[receiver] \(message)")
             }
+            activeCredentials = credentials
             server = receiver
             receiver.start()
+            credentialReloadTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.reloadCredentialsIfChanged()
+                }
+            }
         } catch let error as CredentialLoadError {
             let mapped: CredentialLoadError
             switch error {
@@ -182,8 +195,33 @@ final class ReceiverController: ObservableObject {
             Self.writeLog("[receiver] stop retained a held button; another release attempt is required")
             return false
         }
+        credentialReloadTimer?.invalidate()
+        credentialReloadTimer = nil
+        activeCredentials = nil
         server = nil
         return true
+    }
+
+    private func reloadCredentialsIfChanged() {
+        guard let receiver = server else { return }
+        do {
+            let updated = try ReceiverCredentialStore().load()
+            credentialReloadProblem = nil
+            guard updated != activeCredentials else { return }
+            guard receiver.updateCredentials(updated) else {
+                Self.writeLog("[receiver] credential update rejected")
+                return
+            }
+            activeCredentials = updated
+        } catch let error as CredentialLoadError {
+            guard credentialReloadProblem != error else { return }
+            credentialReloadProblem = error
+            Self.writeLog("[receiver] credential reload rejected: \(error)")
+        } catch {
+            guard credentialReloadProblem != .malformed else { return }
+            credentialReloadProblem = .malformed
+            Self.writeLog("[receiver] credential reload rejected")
+        }
     }
 
     func openAccessibilitySettings() {

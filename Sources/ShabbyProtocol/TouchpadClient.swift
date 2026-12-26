@@ -82,6 +82,7 @@ public final class TouchpadClient {
     private var blockedFingerprints: [String: ClientFailure] = [:]
     private var lockedKeyID: KeyID?
     private var lockedFailure: ClientFailure?
+    private var lockedFingerprints: Set<String> = []
     private var transportSkip: Set<String> = []
     private var retryWorkItem: DispatchWorkItem?
     private var pathMonitor: (any NetworkPathMonitoring)?
@@ -138,6 +139,7 @@ public final class TouchpadClient {
             self.blockedFingerprints.removeAll()
             self.lockedKeyID = nil
             self.lockedFailure = nil
+            self.lockedFingerprints.removeAll()
             self.transportSkip.removeAll()
             self.retryWorkItem?.cancel()
             self.retryWorkItem = nil
@@ -218,6 +220,7 @@ public final class TouchpadClient {
         blockedFingerprints.removeAll()
         lockedKeyID = nil
         lockedFailure = nil
+        lockedFingerprints.removeAll()
         transportSkip.removeAll()
         snapshot = DiscoverySnapshot()
         lastPathStatus = nil
@@ -259,6 +262,7 @@ public final class TouchpadClient {
         blockedFingerprints.removeAll()
         lockedKeyID = nil
         lockedFailure = nil
+        lockedFingerprints.removeAll()
         transportSkip.removeAll()
         snapshot = DiscoverySnapshot()
         discovery.stop()
@@ -285,8 +289,13 @@ public final class TouchpadClient {
 
     private func evaluateLocked() {
         guard running, active == nil, !credentials.isEmpty else { return }
+        releaseSupersededLockLocked()
         let candidates = snapshot.candidates
         if candidates.isEmpty {
+            if let lockedFailure {
+                setState(.failed(lockedFailure))
+                return
+            }
             if !snapshot.rejected.isEmpty {
                 setState(.failed(.protocolMismatch))
                 log("ignored incompatible receiver advertisements: \(snapshot.rejected.count)")
@@ -299,7 +308,8 @@ public final class TouchpadClient {
         }
         let matching = candidates.filter { credentials.matching(keyID: $0.keyID) != nil }
         guard !matching.isEmpty else {
-            if let lockedFailure {
+            if let lockedFailure, let lockedKeyID,
+               candidates.contains(where: { $0.keyID == lockedKeyID }) {
                 setState(.failed(lockedFailure))
                 return
             }
@@ -308,9 +318,14 @@ public final class TouchpadClient {
             log("receiver \(candidates[0].name) advertises key id \(advertised), which is not preset")
             return
         }
-        let allowed = lockedKeyID.map { keyID in
-            matching.filter { $0.keyID == keyID }
-        } ?? matching
+        let allowed: [DiscoveredReceiver]
+        if let lockedKeyID {
+            allowed = matching.filter {
+                $0.keyID == lockedKeyID && lockedFingerprints.contains(fingerprint($0))
+            }
+        } else {
+            allowed = matching
+        }
         guard !allowed.isEmpty else {
             setState(.failed(lockedFailure ?? .authenticationFailed(.authenticationFailed)))
             return
@@ -333,6 +348,19 @@ public final class TouchpadClient {
             return
         }
         setState(.searching)
+    }
+
+    private func releaseSupersededLockLocked() {
+        guard let lockedKeyID else { return }
+        guard !snapshot.candidates.contains(where: { $0.keyID == lockedKeyID }),
+              snapshot.candidates.contains(where: {
+                  $0.keyID != lockedKeyID && credentials.matching(keyID: $0.keyID) != nil
+              }) else {
+            return
+        }
+        self.lockedKeyID = nil
+        lockedFailure = nil
+        lockedFingerprints.removeAll()
     }
 
     private func connectLocked(to candidate: DiscoveredReceiver) {
@@ -419,6 +447,12 @@ public final class TouchpadClient {
         blockedFingerprints[fingerprint(current.candidate)] = failure
         lockedKeyID = current.candidate.keyID
         lockedFailure = failure
+        lockedFingerprints = Set(
+            snapshot.candidates
+                .filter { $0.keyID == current.candidate.keyID }
+                .map { fingerprint($0) }
+        )
+        lockedFingerprints.insert(fingerprint(current.candidate))
     }
 
     private func transportFailed(for channel: SessionChannel) {

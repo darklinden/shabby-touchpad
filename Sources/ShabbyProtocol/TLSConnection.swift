@@ -3,25 +3,46 @@ import CTLSCore
 
 final class TLSConnection {
     private var handle: OpaquePointer?
+    private let credentials: [Credential]
     private(set) var diagnostic = ""
 
-    init(role: SessionRole, credential: Credential) throws {
-        let identity = Array(credential.keyID.rawValue.utf8)
-        let created = credential.key.withUnsafeBytes { rawPSK -> OpaquePointer? in
-            let psk = rawPSK.bindMemory(to: UInt8.self)
-            return identity.withUnsafeBufferPointer { identityBuffer in
-                ctls_conn_new(
+    init(role: SessionRole, credentials: [Credential]) throws {
+        guard !credentials.isEmpty, role == .server || credentials.count == 1 else {
+            throw SessionError.internalFailure
+        }
+        var identities: [UInt8] = []
+        var keys: [UInt8] = []
+        identities.reserveCapacity(credentials.count * 32)
+        keys.reserveCapacity(credentials.count * PreSharedKey.byteCount)
+        for credential in credentials {
+            let identity = Array(credential.keyID.rawValue.utf8)
+            guard identity.count == 32 else {
+                throw SessionError.internalFailure
+            }
+            identities.append(contentsOf: identity)
+            credential.key.withUnsafeBytes { rawPSK in
+                keys.append(contentsOf: rawPSK.bindMemory(to: UInt8.self))
+            }
+        }
+        defer {
+            keys.withUnsafeMutableBytes { raw in
+                raw.initializeMemory(as: UInt8.self, repeating: 0)
+            }
+        }
+        let created = identities.withUnsafeBufferPointer { identityBuffer in
+            keys.withUnsafeBufferPointer { keyBuffer in
+                ctls_conn_new_multi(
                     role == .server ? 1 : 0,
                     identityBuffer.baseAddress,
-                    identityBuffer.count,
-                    psk.baseAddress,
-                    psk.count
+                    keyBuffer.baseAddress,
+                    credentials.count
                 )
             }
         }
         guard let created else {
             throw SessionError.internalFailure
         }
+        self.credentials = credentials
         handle = created
     }
 
@@ -39,6 +60,13 @@ final class TLSConnection {
     var cipherName: String {
         guard let handle, let name = ctls_cipher_name(handle) else { return "" }
         return String(cString: name)
+    }
+
+    var selectedCredentialKeyID: KeyID? {
+        guard let handle else { return nil }
+        let index = Int(ctls_selected_credential_index(handle))
+        guard credentials.indices.contains(index) else { return nil }
+        return credentials[index].keyID
     }
 
     func feed(_ data: Data) throws {

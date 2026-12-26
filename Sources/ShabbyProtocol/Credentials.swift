@@ -82,7 +82,7 @@ public struct Credential: Sendable, Equatable, CustomStringConvertible, CustomDe
     public var debugDescription: String { description }
 }
 
-public struct CredentialSet: Sendable, Equatable {
+public struct CredentialSet: Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible {
     public static let empty: CredentialSet = {
         do {
             return try CredentialSet(entries: [], activeKeyID: nil)
@@ -125,4 +125,12 @@ public struct CredentialSet: Sendable, Equatable {
     public func matching(keyID: KeyID) -> Credential? {
         keys[keyID].map { Credential(keyID: keyID, key: $0) }
     }
+
+    public var description: String {
+        let enabled = entries.map(\.keyID.rawValue).joined(separator: ",")
+        let active = activeKeyID?.rawValue ?? "none"
+        return "CredentialSet(enabledKeyIDs: [\(enabled)], activeKeyID: \(active))"
+    }
+
+    public var debugDescription: String { description }
 }

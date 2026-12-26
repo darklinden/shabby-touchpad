@@ -31,24 +31,42 @@ final class DiscoveryAndCredentialTests: XCTestCase {
 
     func testCredentialDescriptionsNeverExposeSecretMaterial() throws {
         let credential = Credential(keyID: TestCredentials.primaryID, key: TestCredentials.primaryKey)
-        let set = try CredentialSet(entries: [credential], activeKeyID: TestCredentials.primaryID)
+        let otherCredential = Credential(keyID: TestCredentials.otherID, key: TestCredentials.otherKey)
+        let set = try CredentialSet(
+            entries: [credential, otherCredential],
+            activeKeyID: TestCredentials.primaryID
+        )
+        let document = CredentialDocument(
+            activeKeyID: TestCredentials.primaryID.rawValue,
+            keys: [
+                TestCredentials.primaryID.rawValue: TestCredentials.primaryKeyBase64,
+                TestCredentials.otherID.rawValue: TestCredentials.otherKeyBase64
+            ]
+        )
         let rendered = [
             String(describing: TestCredentials.primaryKey),
             String(reflecting: TestCredentials.primaryKey),
             String(describing: credential),
             String(reflecting: credential),
             String(describing: set),
-            String(reflecting: set)
+            String(reflecting: set),
+            String(describing: document),
+            String(reflecting: document)
         ]
         let secretBytes = String(describing: Array(0..<32))
         for text in rendered {
             XCTAssertFalse(text.contains(TestCredentials.primaryKeyBase64))
+            XCTAssertFalse(text.contains(TestCredentials.otherKeyBase64))
             XCTAssertFalse(text.contains(secretBytes))
             XCTAssertFalse(text.contains("AAECAwQFBgc"))
         }
         XCTAssertTrue(Mirror(reflecting: TestCredentials.primaryKey).children.isEmpty)
         XCTAssertEqual(String(describing: TestCredentials.primaryKey), "<redacted pre-shared key>")
         XCTAssertTrue(String(describing: credential).contains("redacted"))
+        XCTAssertTrue(String(describing: document).contains("<redacted>"))
+        XCTAssertTrue(String(describing: document).contains(TestCredentials.primaryID.rawValue))
+        XCTAssertTrue(String(describing: set).contains(TestCredentials.primaryID.rawValue))
+        XCTAssertTrue(String(describing: set).contains(TestCredentials.otherID.rawValue))
     }
 
     func testRestrictedCredentialFileLoadsAndRejectsBroadPermissions() throws {

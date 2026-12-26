@@ -6,6 +6,7 @@
 #include <openssl/evp.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,13 @@
 #define CTLS_ALPN "shabby-touchpad/1"
 #define CTLS_MAX_IDENTITY 64
 #define CTLS_KEY_LENGTH 32
+#define CTLS_PUBLIC_KEY_ID_LENGTH 32
+
+typedef struct {
+  unsigned char identity[CTLS_MAX_IDENTITY];
+  size_t identity_len;
+  unsigned char psk[CTLS_KEY_LENGTH];
+} ctls_psk_credential;
 
 struct ctls_conn {
   SSL_CTX *ctx;
@@ -22,10 +30,9 @@ struct ctls_conn {
   int is_server;
   int handshake_done;
   int failed;
-  unsigned char identity[CTLS_MAX_IDENTITY];
-  size_t identity_len;
-  unsigned char psk[CTLS_KEY_LENGTH];
-  size_t psk_len;
+  ctls_psk_credential *credentials;
+  size_t credential_count;
+  size_t selected_credential;
   int error_kind;
   int error_reason;
   char error_detail[256];
@@ -155,18 +162,20 @@ static int psk_use_session(SSL *ssl,
                            size_t *id_len,
                            SSL_SESSION **session) {
   ctls_conn *conn = (ctls_conn *)SSL_get_app_data(ssl);
-  if (conn == NULL || conn->is_server || conn->psk_len != CTLS_KEY_LENGTH) {
+  if (conn == NULL || conn->is_server || conn->credential_count == 0) {
     return 0;
   }
   if (md != NULL && EVP_MD_get_type(md) != NID_sha384) {
     return 0;
   }
-  SSL_SESSION *psk_session = new_psk_session(ssl, conn->psk, conn->psk_len);
+  ctls_psk_credential *credential = &conn->credentials[0];
+  SSL_SESSION *psk_session = new_psk_session(ssl, credential->psk, CTLS_KEY_LENGTH);
   if (psk_session == NULL) {
     return 0;
   }
-  *id = conn->identity;
-  *id_len = conn->identity_len;
+  conn->selected_credential = 0;
+  *id = credential->identity;
+  *id_len = credential->identity_len;
   *session = psk_session;
   return 1;
 }
@@ -176,13 +185,25 @@ static int psk_find_session(SSL *ssl,
                             size_t identity_len,
                             SSL_SESSION **session) {
   ctls_conn *conn = (ctls_conn *)SSL_get_app_data(ssl);
-  if (conn == NULL || !conn->is_server || conn->psk_len != CTLS_KEY_LENGTH ||
-      identity_len != conn->identity_len || identity_len == 0 ||
-      CRYPTO_memcmp(identity, conn->identity, identity_len) != 0) {
+  if (conn == NULL || !conn->is_server || identity == NULL || identity_len == 0) {
     *session = NULL;
     return 0;
   }
-  SSL_SESSION *psk_session = new_psk_session(ssl, conn->psk, conn->psk_len);
+  ctls_psk_credential *matched = NULL;
+  for (size_t index = 0; index < conn->credential_count; index++) {
+    ctls_psk_credential *candidate = &conn->credentials[index];
+    if (identity_len == candidate->identity_len &&
+        CRYPTO_memcmp(identity, candidate->identity, identity_len) == 0) {
+      matched = candidate;
+      conn->selected_credential = index;
+      break;
+    }
+  }
+  if (matched == NULL) {
+    *session = NULL;
+    return 0;
+  }
+  SSL_SESSION *psk_session = new_psk_session(ssl, matched->psk, CTLS_KEY_LENGTH);
   if (psk_session == NULL) {
     return 0;
   }
@@ -236,26 +257,28 @@ static int verify_negotiation(ctls_conn *conn) {
   return 1;
 }
 
-ctls_conn *ctls_conn_new(int is_server,
-                         const uint8_t *identity,
-                         size_t identity_len,
-                         const uint8_t *psk,
-                         size_t psk_len) {
-  if (identity == NULL || psk == NULL || identity_len == 0 ||
-      identity_len > CTLS_MAX_IDENTITY || psk_len != CTLS_KEY_LENGTH) {
+static ctls_conn *allocate_conn(int is_server, size_t credential_count) {
+  if (credential_count == 0 || credential_count > INT_MAX ||
+      credential_count > SIZE_MAX / sizeof(ctls_psk_credential)) {
     return NULL;
   }
   ctls_conn *conn = (ctls_conn *)calloc(1, sizeof(ctls_conn));
   if (conn == NULL) {
     return NULL;
   }
+  conn->credentials = (ctls_psk_credential *)calloc(credential_count, sizeof(ctls_psk_credential));
+  if (conn->credentials == NULL) {
+    free(conn);
+    return NULL;
+  }
   conn->is_server = is_server ? 1 : 0;
-  memcpy(conn->identity, identity, identity_len);
-  conn->identity_len = identity_len;
-  memcpy(conn->psk, psk, psk_len);
-  conn->psk_len = psk_len;
+  conn->credential_count = credential_count;
+  conn->selected_credential = SIZE_MAX;
   clear_errors(conn);
+  return conn;
+}
 
+static ctls_conn *configure_conn(ctls_conn *conn) {
   const SSL_METHOD *method = conn->is_server ? TLS_server_method() : TLS_client_method();
   conn->ctx = SSL_CTX_new(method);
   if (conn->ctx == NULL ||
@@ -311,6 +334,48 @@ ctls_conn *ctls_conn_new(int is_server,
   return conn;
 }
 
+ctls_conn *ctls_conn_new(int is_server,
+                         const uint8_t *identity,
+                         size_t identity_len,
+                         const uint8_t *psk,
+                         size_t psk_len) {
+  if (identity == NULL || psk == NULL || identity_len == 0 ||
+      identity_len > CTLS_MAX_IDENTITY || psk_len != CTLS_KEY_LENGTH) {
+    return NULL;
+  }
+  ctls_conn *conn = allocate_conn(is_server, 1);
+  if (conn == NULL) {
+    return NULL;
+  }
+  ctls_psk_credential *credential = &conn->credentials[0];
+  memcpy(credential->identity, identity, identity_len);
+  credential->identity_len = identity_len;
+  memcpy(credential->psk, psk, psk_len);
+  return configure_conn(conn);
+}
+
+ctls_conn *ctls_conn_new_multi(int is_server,
+                               const uint8_t *identities,
+                               const uint8_t *psks,
+                               size_t credential_count) {
+  if (identities == NULL || psks == NULL) {
+    return NULL;
+  }
+  ctls_conn *conn = allocate_conn(is_server, credential_count);
+  if (conn == NULL) {
+    return NULL;
+  }
+  for (size_t index = 0; index < credential_count; index++) {
+    ctls_psk_credential *credential = &conn->credentials[index];
+    memcpy(credential->identity,
+           identities + index * CTLS_PUBLIC_KEY_ID_LENGTH,
+           CTLS_PUBLIC_KEY_ID_LENGTH);
+    credential->identity_len = CTLS_PUBLIC_KEY_ID_LENGTH;
+    memcpy(credential->psk, psks + index * CTLS_KEY_LENGTH, CTLS_KEY_LENGTH);
+  }
+  return configure_conn(conn);
+}
+
 void ctls_conn_free(ctls_conn *conn) {
   if (conn == NULL) {
     return;
@@ -320,7 +385,10 @@ void ctls_conn_free(ctls_conn *conn) {
   } else if (conn->ctx != NULL) {
     SSL_CTX_free(conn->ctx);
   }
-  OPENSSL_cleanse(conn->psk, sizeof(conn->psk));
+  if (conn->credentials != NULL) {
+    OPENSSL_cleanse(conn->credentials, conn->credential_count * sizeof(ctls_psk_credential));
+    free(conn->credentials);
+  }
   OPENSSL_cleanse(conn, sizeof(*conn));
   free(conn);
 }
@@ -478,4 +546,12 @@ const char *ctls_cipher_name(const ctls_conn *conn) {
   }
   const SSL_CIPHER *cipher = SSL_get_current_cipher(conn->ssl);
   return cipher != NULL ? SSL_CIPHER_get_name(cipher) : "";
+}
+
+int ctls_selected_credential_index(const ctls_conn *conn) {
+  if (conn == NULL || !conn->handshake_done ||
+      conn->selected_credential >= conn->credential_count) {
+    return -1;
+  }
+  return (int)conn->selected_credential;
 }

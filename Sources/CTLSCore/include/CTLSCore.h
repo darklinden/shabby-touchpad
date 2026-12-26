@@ -31,6 +31,10 @@ ctls_conn *ctls_conn_new(int is_server,
                          size_t identity_len,
                          const uint8_t *psk,
                          size_t psk_len);
+ctls_conn *ctls_conn_new_multi(int is_server,
+                               const uint8_t *identities,
+                               const uint8_t *psks,
+                               size_t credential_count);
 void ctls_conn_free(ctls_conn *conn);
 
 ctls_result ctls_feed(ctls_conn *conn, const uint8_t *bytes, size_t length);
@@ -45,6 +49,7 @@ int ctls_error_kind_code(const ctls_conn *conn);
 int ctls_error_reason(const ctls_conn *conn);
 const char *ctls_error_detail(const ctls_conn *conn);
 const char *ctls_cipher_name(const ctls_conn *conn);
+int ctls_selected_credential_index(const ctls_conn *conn);
 
 #ifdef __cplusplus
 }

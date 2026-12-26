@@ -189,6 +189,17 @@ public final class SessionChannel {
         }
     }
 
+    func terminate(with error: SessionError) {
+        queue.async { [weak self] in
+            self?.terminateLocked(with: error)
+        }
+    }
+
+    private func terminateLocked(with error: SessionError) {
+        guard !cancelled, !finished, !terminalDrainPending else { return }
+        accept(session.terminate(with: error))
+    }
+
     func tick(at now: TimeInterval) {
         queue.async { [weak self] in
             self?.tickLocked(at: now)

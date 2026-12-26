@@ -8,7 +8,7 @@ public enum CredentialLoadError: Error, Equatable, Sendable {
     case invalidCredential
 }
 
-public struct CredentialDocument: Decodable {
+public struct CredentialDocument: Decodable, CustomStringConvertible, CustomDebugStringConvertible {
     public let formatVersion: Int
     public let activeKeyID: String
     public let keys: [String: String]
@@ -18,6 +18,12 @@ public struct CredentialDocument: Decodable {
         self.activeKeyID = activeKeyID
         self.keys = keys
     }
+
+    public var description: String {
+        "CredentialDocument(formatVersion: \(formatVersion), activeKeyID: \(activeKeyID), keys: <redacted>)"
+    }
+
+    public var debugDescription: String { description }
 
     public func credentialSet() throws -> CredentialSet {
         guard formatVersion == 1 else { throw CredentialLoadError.malformed }
