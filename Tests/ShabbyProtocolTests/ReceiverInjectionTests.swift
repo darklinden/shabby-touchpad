@@ -939,6 +939,295 @@ final class ReceiverInjectionTests: XCTestCase {
         injector.onInjection = nil
     }
 
+    func testActiveDragHeartbeatTimeoutReleasesLeftButtonOnceAndDropsLateMotion() throws {
+        let timing = SessionTiming(heartbeatInterval: 1, livenessTimeout: 3)
+        let clockLock = NSLock()
+        var fakeNow: TimeInterval = 0
+        let clock: () -> TimeInterval = {
+            clockLock.lock()
+            defer { clockLock.unlock() }
+            return fakeNow
+        }
+        let injector = RecordingPointerInjector()
+        let server = ReceiverServer(
+            credentials: try primaryCredentials(),
+            serviceName: "Heartbeat Release Receiver",
+            pointerInjector: injector,
+            sessionTiming: timing,
+            clock: clock
+        )
+        let ready = expectation(description: "receiver ready for manual transport")
+        var announcedReady = false
+        server.onStatusChange = { status in
+            if !announcedReady, status.phase == .waiting, status.advertisement != nil {
+                announcedReady = true
+                ready.fulfill()
+            }
+        }
+        server.start()
+        wait(for: [ready], timeout: 5)
+
+        let clientTransport = ManualSessionTransport()
+        let serverTransport = ManualSessionTransport()
+        let clientQueue = DispatchQueue(label: "dev.shabby.tests.heartbeat-release-client")
+        let clientSession = try SecureSession(
+            role: .client,
+            credential: TestCredentials.primary,
+            heartbeatInterval: timing.heartbeatInterval,
+            livenessTimeout: timing.livenessTimeout
+        )
+        let channel = SessionChannel(
+            transport: clientTransport,
+            session: clientSession,
+            queue: clientQueue,
+            timing: timing,
+            clock: clock
+        )
+        defer {
+            channel.cancel()
+            clientQueue.sync {}
+            server.stop()
+        }
+        server.acceptTransport(serverTransport)
+        channel.start()
+
+        func pumpClientBytesToReceiver() {
+            clientQueue.sync {}
+            for chunk in clientTransport.takeOutbound() {
+                serverTransport.deliverInbound(chunk)
+            }
+        }
+
+        func waitUntil(_ condition: () -> Bool) -> Bool {
+            for _ in 0..<1_000 {
+                if condition() {
+                    return true
+                }
+                Thread.sleep(forTimeInterval: 0.002)
+            }
+            return condition()
+        }
+
+        func exchangeHeartbeats() {
+            for _ in 0..<20 {
+                for chunk in serverTransport.takeOutbound() {
+                    clientTransport.deliverInbound(chunk)
+                }
+                for chunk in clientTransport.takeOutbound() {
+                    serverTransport.deliverInbound(chunk)
+                }
+                clientQueue.sync {}
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            clientQueue.sync {}
+        }
+
+        var connected = false
+        for _ in 0..<1_000 {
+            pumpClientBytesToReceiver()
+            for chunk in serverTransport.takeOutbound() {
+                clientTransport.deliverInbound(chunk)
+            }
+            clientQueue.sync {}
+            if server.status.phase == .connected {
+                connected = true
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.002)
+        }
+        XCTAssertTrue(connected)
+        pumpClientBytesToReceiver()
+
+        channel.sendDragStart()
+        channel.sendPointerMove(PointerDelta(dx: 4, dy: -3))
+        channel.sendPointerMove(PointerDelta(dx: -2, dy: 5))
+        pumpClientBytesToReceiver()
+        let heldMotion: [RecordedPointerInjection] = [
+            .leftButtonDown(.single),
+            .move(PointerPixelDelta(dx: 4, dy: -3)),
+            .move(PointerPixelDelta(dx: -2, dy: 5))
+        ]
+        XCTAssertTrue(waitUntil { injector.commands == heldMotion })
+
+        channel.sendPointerMove(PointerDelta(dx: 3, dy: 1))
+        clientQueue.sync {}
+        let inFlightMotion = Data(clientTransport.takeOutbound().joined())
+        XCTAssertFalse(inFlightMotion.isEmpty)
+        let liveMotion = heldMotion + [.move(PointerPixelDelta(dx: 3, dy: 1))]
+
+        clockLock.lock()
+        fakeNow = 2.2
+        clockLock.unlock()
+        Thread.sleep(forTimeInterval: 0.6)
+        XCTAssertEqual(server.status.phase, .connected)
+        XCTAssertEqual(injector.commands, heldMotion)
+        XCTAssertTrue(injector.attemptedCommandList == heldMotion)
+        serverTransport.deliverInbound(inFlightMotion)
+        XCTAssertTrue(waitUntil { injector.commands == liveMotion })
+        exchangeHeartbeats()
+        XCTAssertEqual(server.status.phase, .connected)
+        XCTAssertEqual(injector.commands, liveMotion)
+
+        clockLock.lock()
+        fakeNow = 4.2
+        clockLock.unlock()
+        Thread.sleep(forTimeInterval: 0.6)
+        exchangeHeartbeats()
+        XCTAssertEqual(server.status.phase, .connected)
+        XCTAssertEqual(injector.commands, liveMotion)
+        XCTAssertTrue(injector.attemptedCommandList == liveMotion)
+
+        channel.sendPointerMove(PointerDelta(dx: 9, dy: -9))
+        clientQueue.sync {}
+        let lateMotion = Data(clientTransport.takeOutbound().joined())
+        XCTAssertFalse(lateMotion.isEmpty)
+
+        let released = expectation(description: "held drag button released after liveness timeout")
+        injector.onInjection = {
+            if injector.commands == liveMotion + [.leftButtonUp(.single)] {
+                released.fulfill()
+            }
+        }
+        clockLock.lock()
+        fakeNow = 7.5
+        clockLock.unlock()
+        wait(for: [released], timeout: 2)
+        injector.onInjection = nil
+
+        XCTAssertTrue(waitUntil { server.status.phase == .waiting })
+        let expected = liveMotion + [.leftButtonUp(.single)]
+        XCTAssertEqual(injector.commands, expected)
+        XCTAssertEqual(injector.attemptedCommandList, expected)
+        XCTAssertEqual(injector.commands.filter { $0 == .leftButtonUp(.single) }.count, 1)
+        XCTAssertNil(server.status.connectedClient)
+
+        serverTransport.deliverInbound(lateMotion)
+        Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertEqual(injector.commands, expected)
+        XCTAssertEqual(injector.attemptedCommandList, expected)
+        XCTAssertEqual(server.status.phase, .waiting)
+    }
+
+    func testFailedTimeoutDragReleaseIsRetainedAndRetriedUntilSuccessfulOnce() throws {
+        let timing = SessionTiming(heartbeatInterval: 1, livenessTimeout: 3)
+        let clockLock = NSLock()
+        var fakeNow: TimeInterval = 0
+        let clock: () -> TimeInterval = {
+            clockLock.lock()
+            defer { clockLock.unlock() }
+            return fakeNow
+        }
+        let injector = RecordingPointerInjector()
+        let server = ReceiverServer(
+            credentials: try primaryCredentials(),
+            serviceName: "Retry Release Receiver",
+            pointerInjector: injector,
+            sessionTiming: timing,
+            clock: clock
+        )
+        let ready = expectation(description: "retry receiver ready")
+        var announcedReady = false
+        server.onStatusChange = { status in
+            if !announcedReady, status.phase == .waiting, status.advertisement != nil {
+                announcedReady = true
+                ready.fulfill()
+            }
+        }
+        server.start()
+        wait(for: [ready], timeout: 5)
+
+        let clientTransport = ManualSessionTransport()
+        let serverTransport = ManualSessionTransport()
+        let clientQueue = DispatchQueue(label: "dev.shabby.tests.retry-release-client")
+        let clientSession = try SecureSession(
+            role: .client,
+            credential: TestCredentials.primary,
+            heartbeatInterval: timing.heartbeatInterval,
+            livenessTimeout: timing.livenessTimeout
+        )
+        let channel = SessionChannel(
+            transport: clientTransport,
+            session: clientSession,
+            queue: clientQueue,
+            timing: timing,
+            clock: clock
+        )
+        defer {
+            channel.cancel()
+            clientQueue.sync {}
+            server.stop()
+        }
+        server.acceptTransport(serverTransport)
+        channel.start()
+
+        func pumpClientBytesToReceiver() {
+            clientQueue.sync {}
+            for chunk in clientTransport.takeOutbound() {
+                serverTransport.deliverInbound(chunk)
+            }
+        }
+
+        func waitUntil(_ condition: () -> Bool) -> Bool {
+            for _ in 0..<1_000 {
+                if condition() {
+                    return true
+                }
+                Thread.sleep(forTimeInterval: 0.002)
+            }
+            return condition()
+        }
+
+        var connected = false
+        for _ in 0..<1_000 {
+            pumpClientBytesToReceiver()
+            for chunk in serverTransport.takeOutbound() {
+                clientTransport.deliverInbound(chunk)
+            }
+            clientQueue.sync {}
+            if server.status.phase == .connected {
+                connected = true
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.002)
+        }
+        XCTAssertTrue(connected)
+        pumpClientBytesToReceiver()
+
+        channel.sendDragStart()
+        channel.sendPointerMove(PointerDelta(dx: 6, dy: -2))
+        pumpClientBytesToReceiver()
+        let heldMotion: [RecordedPointerInjection] = [
+            .leftButtonDown(.single),
+            .move(PointerPixelDelta(dx: 6, dy: -2))
+        ]
+        XCTAssertTrue(waitUntil { injector.commands == heldMotion })
+        injector.failInjections(after: 0, count: 1, with: .systemRejected)
+        let retriedRelease = expectation(description: "successful release retry observed")
+        injector.onInjection = {
+            if injector.commands == heldMotion + [.leftButtonUp(.single)] {
+                retriedRelease.fulfill()
+            }
+        }
+
+        clockLock.lock()
+        fakeNow = 4.0
+        clockLock.unlock()
+        wait(for: [retriedRelease], timeout: 2)
+        injector.onInjection = nil
+
+        let expected = heldMotion + [.leftButtonUp(.single)]
+        XCTAssertTrue(waitUntil {
+            server.status.phase == .waiting
+                && server.status.injectionAvailability == .available
+        })
+        XCTAssertEqual(injector.commands, expected)
+        XCTAssertEqual(injector.attemptedCommandList, expected + [.leftButtonUp(.single)])
+        XCTAssertNil(server.status.connectedClient)
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(injector.commands, expected)
+        XCTAssertEqual(injector.attemptedCommandList, expected + [.leftButtonUp(.single)])
+    }
+
     private func connectedHarness(
         serviceName: String,
         injector: RecordingPointerInjector = RecordingPointerInjector()

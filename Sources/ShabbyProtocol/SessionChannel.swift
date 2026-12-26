@@ -2,36 +2,131 @@ import Foundation
 import Network
 import ShabbyTouchpadDomain
 
+enum SessionTransportState {
+    case ready
+    case waiting
+    case failed
+    case cancelled
+}
+
+protocol SessionTransport: AnyObject {
+    func start(queue: DispatchQueue, stateUpdate: @escaping (SessionTransportState) -> Void)
+    func send(_ data: Data, completion: @escaping (Error?) -> Void)
+    func receive(
+        minimumIncompleteLength: Int,
+        maximumLength: Int,
+        completion: @escaping (Data?, Bool, Error?) -> Void
+    )
+    func cancel()
+}
+
+final class NetworkSessionTransport: SessionTransport {
+    private let connection: NWConnection
+
+    init(connection: NWConnection) {
+        self.connection = connection
+    }
+
+    func start(queue: DispatchQueue, stateUpdate: @escaping (SessionTransportState) -> Void) {
+        connection.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                stateUpdate(.ready)
+            case .failed:
+                stateUpdate(.failed)
+            case .cancelled:
+                stateUpdate(.cancelled)
+            default:
+                stateUpdate(.waiting)
+            }
+        }
+        connection.start(queue: queue)
+    }
+
+    func send(_ data: Data, completion: @escaping (Error?) -> Void) {
+        connection.send(content: data, completion: .contentProcessed { error in
+            completion(error.map { $0 as Error })
+        })
+    }
+
+    func receive(
+        minimumIncompleteLength: Int,
+        maximumLength: Int,
+        completion: @escaping (Data?, Bool, Error?) -> Void
+    ) {
+        connection.receive(
+            minimumIncompleteLength: minimumIncompleteLength,
+            maximumLength: maximumLength
+        ) { data, _, isComplete, error in
+            completion(data, isComplete, error.map { $0 as Error })
+        }
+    }
+
+    func cancel() {
+        connection.cancel()
+    }
+}
+
 public final class SessionChannel {
+    static let defaultMaximumInFlightSends = 8
+    static let maximumTerminalDrainDuration: TimeInterval = 1
+
     public var onSessionEvent: ((SessionEvent) -> Void)?
     public var onTransportFailure: (() -> Void)?
     public var onFinished: (() -> Void)?
 
-    private let connection: NWConnection
+    private let transport: any SessionTransport
     private let session: SecureSession
     private let queue: DispatchQueue
+    private let connectionTimeout: TimeInterval
+    private let timing: SessionTiming
+    private let clock: () -> TimeInterval
+    private let maximumInFlightSends: Int
     private var timer: DispatchSourceTimer?
     private var cancelled = false
     private var finished = false
+    private var terminalDrainPending = false
+    private var terminalDrainStartedAt: TimeInterval?
     private var receivePending = false
+    private var inFlightSends = 0
     private var beganAt: TimeInterval?
-    private let connectionTimeout: TimeInterval
+    private var outboundBytes = Data()
 
-    public init(
+    public convenience init(
         connection: NWConnection,
         session: SecureSession,
         queue: DispatchQueue,
         connectionTimeout: TimeInterval = 5
     ) {
-        self.connection = connection
+        self.init(
+            transport: NetworkSessionTransport(connection: connection),
+            session: session,
+            queue: queue,
+            connectionTimeout: connectionTimeout
+        )
+    }
+
+    init(
+        transport: any SessionTransport,
+        session: SecureSession,
+        queue: DispatchQueue,
+        connectionTimeout: TimeInterval = 5,
+        timing: SessionTiming = .standard,
+        clock: @escaping () -> TimeInterval = SessionChannel.now,
+        maximumInFlightSends: Int = SessionChannel.defaultMaximumInFlightSends
+    ) {
+        self.transport = transport
         self.session = session
         self.queue = queue
         self.connectionTimeout = connectionTimeout
+        self.timing = timing
+        self.clock = clock
+        self.maximumInFlightSends = max(1, maximumInFlightSends)
     }
 
     deinit {
         timer?.cancel()
-        connection.cancel()
+        transport.cancel()
     }
 
     public func start() {
@@ -48,151 +143,203 @@ public final class SessionChannel {
 
     public func sendPointerMove(_ delta: PointerDelta) {
         queue.async { [weak self] in
-            guard let self, !self.cancelled, !self.finished else { return }
-            self.accept(self.session.sendPointerMove(delta))
+            guard let self else { return }
+            self.enqueueLocked(self.session.enqueuePointerMove(delta))
         }
     }
 
     public func sendLeftClick(_ count: PointerClickCount) {
         queue.async { [weak self] in
-            guard let self, !self.cancelled, !self.finished else { return }
-            self.accept(self.session.sendLeftClick(count))
+            guard let self else { return }
+            self.enqueueLocked(self.session.enqueueLeftClick(count))
         }
     }
 
     public func sendRightClick() {
         queue.async { [weak self] in
-            guard let self, !self.cancelled, !self.finished else { return }
-            self.accept(self.session.sendRightClick())
+            guard let self else { return }
+            self.enqueueLocked(self.session.enqueueRightClick())
         }
     }
 
     public func sendScroll(_ delta: ScrollDelta) {
         queue.async { [weak self] in
-            guard let self, !self.cancelled, !self.finished else { return }
-            self.accept(self.session.sendScroll(delta))
+            guard let self else { return }
+            self.enqueueLocked(self.session.enqueueScroll(delta))
         }
     }
 
     public func sendDragStart() {
         queue.async { [weak self] in
-            guard let self, !self.cancelled, !self.finished else { return }
-            self.accept(self.session.sendDragStart())
+            guard let self else { return }
+            self.enqueueLocked(self.session.enqueueDragStart())
         }
     }
 
     public func sendDragEnd() {
         queue.async { [weak self] in
-            guard let self, !self.cancelled, !self.finished else { return }
-            self.accept(self.session.sendDragEnd())
+            guard let self else { return }
+            self.enqueueLocked(self.session.enqueueDragEnd())
+        }
+    }
+
+    func tick(at now: TimeInterval) {
+        queue.async { [weak self] in
+            self?.tickLocked(at: now)
         }
     }
 
     private func beginLocked() {
         guard !cancelled, !finished else { return }
-        beganAt = Self.now()
-        connection.stateUpdateHandler = { [weak self] state in
-            self?.connectionStateChanged(state)
+        beganAt = clock()
+        transport.start(queue: queue) { [weak self] state in
+            self?.transportStateChanged(state)
         }
-        connection.start(queue: queue)
+        let interval = max(0.01, min(0.25, timing.heartbeatInterval / 4))
+        let milliseconds = Int(interval * 1_000)
+        let leeway = max(1, min(50, milliseconds / 10))
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250), leeway: .milliseconds(50))
+        timer.schedule(
+            deadline: .now() + .milliseconds(milliseconds),
+            repeating: .milliseconds(milliseconds),
+            leeway: .milliseconds(leeway)
+        )
         timer.setEventHandler { [weak self] in
-            self?.tickLocked()
+            guard let self else { return }
+            self.tickLocked(at: self.clock())
         }
         self.timer = timer
         timer.resume()
     }
 
-    private func connectionStateChanged(_ state: NWConnection.State) {
-        guard !cancelled, !finished else { return }
+    private func transportStateChanged(_ state: SessionTransportState) {
+        guard !cancelled, !finished, !terminalDrainPending else { return }
         switch state {
         case .ready:
-            accept(session.start(at: Self.now()))
+            let now = clock()
+            accept(session.start(at: now))
+            guard !cancelled, !finished else { return }
+            pumpLocked(at: now)
         case .failed:
             transportAbortedLocked()
-        case .waiting:
-            break
-        case .cancelled:
-            break
-        default:
+        case .waiting, .cancelled:
             break
         }
     }
 
-    private func tickLocked() {
+    private func enqueueLocked(_ output: SessionOutput) {
         guard !cancelled, !finished else { return }
-        if !session.isConnected, let beganAt, Self.now() - beganAt >= connectionTimeout {
+        accept(output)
+        guard !cancelled, !finished else { return }
+        pumpLocked(at: clock())
+    }
+
+    private func tickLocked(at now: TimeInterval) {
+        guard !cancelled, !finished else { return }
+        if terminalDrainPending {
+            if let terminalDrainStartedAt,
+               now - terminalDrainStartedAt >= Self.maximumTerminalDrainDuration {
+                finishLocked()
+            }
+            return
+        }
+        if !session.isConnected, let beganAt, now - beganAt >= connectionTimeout {
             transportAbortedLocked()
             return
         }
-        accept(session.tick(at: Self.now()))
+        accept(session.tick(at: now))
+        guard !cancelled, !finished else { return }
+        pumpLocked(at: now)
     }
 
     private func receiveMoreLocked() {
         guard !cancelled, !finished, !receivePending else { return }
         receivePending = true
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
+        transport.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, isComplete, error in
             self?.received(data, isComplete: isComplete, error: error)
         }
     }
 
-    private func received(_ data: Data?, isComplete: Bool, error: NWError?) {
-        guard !cancelled, !finished else { return }
+    private func received(_ data: Data?, isComplete: Bool, error: Error?) {
+        guard !cancelled, !finished, !terminalDrainPending else { return }
         receivePending = false
+        let now = clock()
         if let data, !data.isEmpty {
-            accept(session.receive(data, at: Self.now()))
+            accept(session.receive(data, at: now))
             guard !cancelled, !finished else { return }
         }
         if isComplete || error != nil {
             transportAbortedLocked()
             return
         }
+        pumpLocked(at: now)
+    }
+
+    private func pumpLocked(at now: TimeInterval) {
+        guard !cancelled, !finished else { return }
+        while inFlightSends < maximumInFlightSends {
+            accept(session.flushPendingInput())
+            guard !cancelled, !finished else { return }
+            guard !outboundBytes.isEmpty else { break }
+            let bytes = outboundBytes
+            outboundBytes = Data()
+            inFlightSends += 1
+            transport.send(bytes) { [weak self] error in
+                guard let self, !self.cancelled, !self.finished else { return }
+                self.inFlightSends -= 1
+                if error != nil {
+                    if self.terminalDrainPending {
+                        self.finishLocked()
+                    } else {
+                        self.transportAbortedLocked()
+                    }
+                    return
+                }
+                self.pumpLocked(at: self.clock())
+            }
+        }
+        if terminalDrainPending {
+            if outboundBytes.isEmpty, inFlightSends == 0 {
+                finishLocked()
+            }
+            return
+        }
+        receiveMoreLocked()
     }
 
     private func accept(_ output: SessionOutput) {
         guard !cancelled, !finished else { return }
         for event in output.events {
             onSessionEvent?(event)
+            guard !cancelled, !finished else { return }
         }
-        let terminal: Bool
+        for chunk in output.ciphertext {
+            outboundBytes.append(chunk)
+        }
         switch session.state {
         case .failed, .closed:
-            terminal = true
-        default:
-            terminal = false
-        }
-        var bytes = Data()
-        for chunk in output.ciphertext {
-            bytes.append(chunk)
-        }
-        if bytes.isEmpty {
-            if terminal {
+            guard !output.ciphertext.isEmpty || !output.events.isEmpty else { return }
+            if outboundBytes.isEmpty {
                 finishLocked()
             } else {
-                receiveMoreLocked()
+                terminalDrainPending = true
+                terminalDrainStartedAt = clock()
             }
-            return
+        default:
+            break
         }
-        connection.send(content: bytes, completion: .contentProcessed { [weak self] sendError in
-            guard let self, !self.cancelled, !self.finished else { return }
-            if sendError != nil {
-                self.transportAbortedLocked()
-            } else if terminal {
-                self.finishLocked()
-            } else {
-                self.receiveMoreLocked()
-            }
-        })
     }
 
     private func transportAbortedLocked() {
         guard !cancelled, !finished else { return }
         finished = true
         receivePending = false
+        inFlightSends = 0
+        outboundBytes.removeAll(keepingCapacity: true)
+        session.discardPendingInput()
         timer?.cancel()
         timer = nil
-        connection.cancel()
+        transport.cancel()
         onTransportFailure?()
         onFinished?()
     }
@@ -201,9 +348,12 @@ public final class SessionChannel {
         guard !cancelled, !finished else { return }
         finished = true
         receivePending = false
+        inFlightSends = 0
+        outboundBytes.removeAll(keepingCapacity: true)
+        session.discardPendingInput()
         timer?.cancel()
         timer = nil
-        connection.cancel()
+        transport.cancel()
         onFinished?()
     }
 
@@ -212,9 +362,12 @@ public final class SessionChannel {
         cancelled = true
         finished = true
         receivePending = false
+        inFlightSends = 0
+        outboundBytes.removeAll(keepingCapacity: true)
+        session.discardPendingInput()
         timer?.cancel()
         timer = nil
-        connection.cancel()
+        transport.cancel()
     }
 
     private static func now() -> TimeInterval {

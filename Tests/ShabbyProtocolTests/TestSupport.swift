@@ -266,3 +266,161 @@ final class RecordingPointerInjector: PointerInjecting {
         }
     }
 }
+
+final class ManualSessionTransport: SessionTransport {
+    private let lock = NSLock()
+    private var callbackQueue: DispatchQueue?
+    private var stateHandler: ((SessionTransportState) -> Void)?
+    private var receiveHandler: ((Data?, Bool, Error?) -> Void)?
+    private var bufferedInbound: [Data] = []
+    private var queuedOutbound: [Data] = []
+    private var pendingSendCompletions: [(Error?) -> Void] = []
+    private var automaticCompletion = true
+    private var cancelled = false
+
+    var automaticallyCompletesSends: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return automaticCompletion
+        }
+        set {
+            lock.lock()
+            automaticCompletion = newValue
+            lock.unlock()
+        }
+    }
+
+    var queuedSendCompletionCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return pendingSendCompletions.count
+    }
+
+    func start(
+        queue: DispatchQueue,
+        stateUpdate: @escaping (SessionTransportState) -> Void
+    ) {
+        lock.lock()
+        callbackQueue = queue
+        stateHandler = stateUpdate
+        lock.unlock()
+        queue.async { stateUpdate(.ready) }
+    }
+
+    func send(_ data: Data, completion: @escaping (Error?) -> Void) {
+        lock.lock()
+        guard !cancelled else {
+            lock.unlock()
+            return
+        }
+        queuedOutbound.append(data)
+        let queue = callbackQueue
+        if automaticCompletion {
+            lock.unlock()
+            queue?.async { completion(nil) }
+        } else {
+            pendingSendCompletions.append(completion)
+            lock.unlock()
+        }
+    }
+
+    func receive(
+        minimumIncompleteLength: Int,
+        maximumLength: Int,
+        completion: @escaping (Data?, Bool, Error?) -> Void
+    ) {
+        var immediate: (DispatchQueue, Data)?
+        lock.lock()
+        if !cancelled {
+            if bufferedInbound.isEmpty {
+                receiveHandler = completion
+            } else if let queue = callbackQueue {
+                immediate = (queue, bufferedInbound.removeFirst())
+            }
+        }
+        lock.unlock()
+        if let immediate {
+            immediate.0.async {
+                completion(immediate.1, false, nil)
+            }
+        }
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        stateHandler = nil
+        receiveHandler = nil
+        bufferedInbound.removeAll(keepingCapacity: true)
+        pendingSendCompletions.removeAll(keepingCapacity: true)
+        lock.unlock()
+    }
+
+    func takeOutbound() -> [Data] {
+        lock.lock()
+        defer { lock.unlock() }
+        let chunks = queuedOutbound
+        queuedOutbound.removeAll(keepingCapacity: true)
+        return chunks
+    }
+
+    func deliverInbound(_ data: Data) {
+        var delivery: (DispatchQueue, (Data?, Bool, Error?) -> Void)?
+        lock.lock()
+        guard !cancelled, let queue = callbackQueue else {
+            lock.unlock()
+            return
+        }
+        if let handler = receiveHandler {
+            receiveHandler = nil
+            delivery = (queue, handler)
+        } else {
+            bufferedInbound.append(data)
+        }
+        lock.unlock()
+        if let delivery {
+            delivery.0.async {
+                delivery.1(data, false, nil)
+            }
+        }
+    }
+
+    func completeNextSend(error: Error? = nil) {
+        var completion: ((Error?) -> Void)?
+        var queue: DispatchQueue?
+        lock.lock()
+        if !pendingSendCompletions.isEmpty {
+            completion = pendingSendCompletions.removeFirst()
+            queue = callbackQueue
+        }
+        lock.unlock()
+        guard let completion, let queue else { return }
+        queue.async { completion(error) }
+    }
+
+    func enableAutomaticSendCompletion() {
+        var completions: [(Error?) -> Void] = []
+        var queue: DispatchQueue?
+        lock.lock()
+        automaticCompletion = true
+        completions = pendingSendCompletions
+        pendingSendCompletions.removeAll(keepingCapacity: true)
+        queue = callbackQueue
+        lock.unlock()
+        guard let queue else { return }
+        for completion in completions {
+            queue.async { completion(nil) }
+        }
+    }
+
+    func emitFailure() {
+        var handler: ((SessionTransportState) -> Void)?
+        var queue: DispatchQueue?
+        lock.lock()
+        handler = stateHandler
+        queue = callbackQueue
+        lock.unlock()
+        queue?.async { handler?(.failed) }
+    }
+}

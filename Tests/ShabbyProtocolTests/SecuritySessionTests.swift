@@ -1,3 +1,4 @@
+import ShabbyTouchpadDomain
 import XCTest
 @testable import ShabbyProtocol
 
@@ -165,6 +166,132 @@ final class SecuritySessionTests: XCTestCase {
         })
         XCTAssertTrue(sentAfterTimeout.ciphertext.isEmpty)
         XCTAssertTrue(sentAfterTimeout.events.isEmpty)
+    }
+
+    func testJitteredHeartbeatScheduleKeepsLiveSessionsConnectedBelowLivenessTimeout() throws {
+        let harness = try SessionHarness(heartbeatInterval: 1, livenessTimeout: 3)
+        harness.start()
+        harness.settle(at: 0)
+        XCTAssertTrue(harness.client.isConnected)
+        XCTAssertTrue(harness.server.isConnected)
+
+        for time in [1.8, 3.9, 6.0, 8.1] {
+            harness.accept(harness.client.tick(at: time), from: .clientToServer)
+            harness.accept(harness.server.tick(at: time), from: .serverToClient)
+            harness.settle(at: time)
+            XCTAssertTrue(harness.client.isConnected, "client disconnected at \(time)")
+            XCTAssertTrue(harness.server.isConnected, "server disconnected at \(time)")
+        }
+
+        let timedOut = harness.client.tick(at: 11.2)
+        XCTAssertEqual(harness.client.state, .failed(.heartbeatTimeout))
+        XCTAssertFalse(timedOut.events.contains { event in
+            if case .heartbeatSent = event { return true }
+            return false
+        })
+    }
+
+    func testBusinessMotionDoesNotReplaceHeartbeatLivenessOrDelayTimeoutUntilNextMove() throws {
+        let harness = try SessionHarness(heartbeatInterval: 1, livenessTimeout: 2)
+        harness.start()
+        harness.settle(at: 0)
+        XCTAssertTrue(harness.server.isConnected)
+
+        let motion = harness.client.sendPointerMove(PointerDelta(dx: 7, dy: -3))
+        harness.accept(motion, from: .clientToServer)
+        let received = harness.server.receive(harness.clientToServer, at: 1.99)
+        XCTAssertEqual(received.events, [.pointerMoved(PointerDelta(dx: 7, dy: -3))])
+        XCTAssertTrue(harness.server.isConnected)
+
+        let timedOut = harness.server.tick(at: 2.01)
+        XCTAssertEqual(harness.server.state, .failed(.heartbeatTimeout))
+        XCTAssertFalse(harness.server.isConnected)
+        guard timedOut.events.contains(.stateChanged(.failed(.heartbeatTimeout))) else {
+            return XCTFail("expected timeout state event, got \(timedOut.events)")
+        }
+    }
+
+    func testReorderedOrReplayedScrollAndPointerRecordsNeverReachInputEventsAgain() throws {
+        let harness = try SessionHarness()
+        harness.start()
+        harness.settle(at: 0.05)
+        let older = harness.client.sendPointerMove(PointerDelta(dx: 3, dy: 1))
+        let newer = harness.client.sendScroll(ScrollDelta(dx: 4, dy: -2))
+        XCTAssertFalse(older.ciphertext.isEmpty)
+        XCTAssertFalse(newer.ciphertext.isEmpty)
+
+        let reordered = harness.server.receive(Data(newer.ciphertext.joined()), at: 0.1)
+        XCTAssertEqual(harness.server.state, .failed(.integrityFailure))
+        XCTAssertFalse(reordered.events.contains { event in
+            if case .scroll = event { return true }
+            return false
+        })
+        let lateOlder = harness.server.receive(Data(older.ciphertext.joined()), at: 0.11)
+        XCTAssertTrue(lateOlder.events.isEmpty)
+
+        let replayHarness = try SessionHarness()
+        replayHarness.start()
+        replayHarness.settle(at: 0.05)
+        let scrollBytes = Data(replayHarness.client.sendScroll(ScrollDelta(dx: 5, dy: -4)).ciphertext.joined())
+        let first = replayHarness.server.receive(scrollBytes, at: 0.1)
+        XCTAssertEqual(first.events, [.scroll(ScrollDelta(dx: 5, dy: -4))])
+        let replay = replayHarness.server.receive(scrollBytes, at: 0.11)
+        XCTAssertFalse(replay.events.contains { event in
+            if case .scroll = event { return true }
+            return false
+        })
+        XCTAssertEqual(replayHarness.server.state, .failed(.integrityFailure))
+    }
+
+    func testInboundMotionOrHeartbeatArrivingAfterLivenessDeadlineCannotInjectOrReviveBeforeNextTick() throws {
+        let motionHarness = try SessionHarness(heartbeatInterval: 1, livenessTimeout: 3)
+        motionHarness.start()
+        motionHarness.settle(at: 0)
+        let motion = Data(motionHarness.client.sendPointerMove(PointerDelta(dx: 8, dy: -5)).ciphertext.joined())
+        XCTAssertFalse(motion.isEmpty)
+        let lateMotion = motionHarness.server.receive(motion, at: 3.1)
+        XCTAssertEqual(motionHarness.server.state, .failed(.heartbeatTimeout))
+        XCTAssertEqual(lateMotion.events, [.stateChanged(.failed(.heartbeatTimeout))])
+        XCTAssertTrue(motionHarness.server.tick(at: 3.2).events.isEmpty)
+
+        let heartbeatHarness = try SessionHarness(heartbeatInterval: 1, livenessTimeout: 3)
+        heartbeatHarness.start()
+        heartbeatHarness.settle(at: 0)
+        let ping = heartbeatHarness.client.tick(at: 2.0)
+        XCTAssertTrue(ping.events.contains(.heartbeatSent(1)))
+        let latePing = heartbeatHarness.server.receive(Data(ping.ciphertext.joined()), at: 3.1)
+        XCTAssertEqual(heartbeatHarness.server.state, .failed(.heartbeatTimeout))
+        XCTAssertEqual(latePing.events, [.stateChanged(.failed(.heartbeatTimeout))])
+        XCTAssertFalse(heartbeatHarness.server.isConnected)
+    }
+
+    func testSessionTimingRejectsSubMinimumHeartbeatOrInsufficientRoundTripWindow() throws {
+        for timing in [
+            SessionTiming(heartbeatInterval: 0.04, livenessTimeout: 0.2),
+            SessionTiming(heartbeatInterval: 1, livenessTimeout: 1.5),
+            SessionTiming(heartbeatInterval: 0, livenessTimeout: 5),
+            SessionTiming(heartbeatInterval: .nan, livenessTimeout: 5),
+            SessionTiming(heartbeatInterval: 1, livenessTimeout: .infinity)
+        ] {
+            XCTAssertThrowsError(
+                try SecureSession(
+                    role: .client,
+                    credential: TestCredentials.primary,
+                    randomBytes: { Data(repeating: 0x31, count: $0) },
+                    heartbeatInterval: timing.heartbeatInterval,
+                    livenessTimeout: timing.livenessTimeout
+                )
+            )
+        }
+        XCTAssertNoThrow(
+            try SecureSession(
+                role: .client,
+                credential: TestCredentials.primary,
+                randomBytes: { Data(repeating: 0x31, count: $0) },
+                heartbeatInterval: 0.05,
+                livenessTimeout: 0.1
+            )
+        )
     }
 
     func testForgedPlaintextEndpointIsRejectedAsProtocolMismatch() throws {

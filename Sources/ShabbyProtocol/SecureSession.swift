@@ -1,6 +1,25 @@
 import Foundation
 import ShabbyTouchpadDomain
 
+public struct SessionTiming: Equatable, Sendable {
+    public static let standard = SessionTiming()
+
+    public let heartbeatInterval: TimeInterval
+    public let livenessTimeout: TimeInterval
+
+    public init(heartbeatInterval: TimeInterval = 1, livenessTimeout: TimeInterval = 5) {
+        self.heartbeatInterval = heartbeatInterval
+        self.livenessTimeout = livenessTimeout
+    }
+
+    var isValid: Bool {
+        heartbeatInterval.isFinite
+            && livenessTimeout.isFinite
+            && heartbeatInterval >= 0.05
+            && livenessTimeout >= heartbeatInterval * 2
+    }
+}
+
 public struct SessionInfo: Equatable, Sendable {
     public let keyID: KeyID
     public let protocolVersion: UInt8
@@ -38,6 +57,18 @@ public struct SessionOutput: Sendable {
 }
 
 public final class SecureSession {
+    private static let maximumPendingInputRuns = 128
+    private static let maximumProjectedPendingFrames = 256
+
+    private enum PendingInput {
+        case pointerMove(PointerDelta)
+        case scroll(ScrollDelta)
+        case leftClick(PointerClickCount)
+        case rightClick
+        case dragStart
+        case dragEnd
+    }
+
     public let role: SessionRole
     public let credentialKeyID: KeyID
     public let protocolVersion: UInt8
@@ -60,6 +91,8 @@ public final class SecureSession {
     private var lastPingSentAt: TimeInterval?
     private var nextPingAt: TimeInterval?
     private var lastValidInboundAt: TimeInterval?
+    private var pendingInputs: [PendingInput] = []
+    private var projectedPendingFrameCount = 0
 
     public init(
         role: SessionRole,
@@ -70,8 +103,10 @@ public final class SecureSession {
         livenessTimeout: TimeInterval = 5
     ) throws {
         guard protocolVersion == TouchpadProtocol.version,
-              heartbeatInterval > 0,
-              livenessTimeout > heartbeatInterval else {
+              SessionTiming(
+                heartbeatInterval: heartbeatInterval,
+                livenessTimeout: livenessTimeout
+              ).isValid else {
             throw SessionError.internalFailure
         }
         self.role = role
@@ -126,6 +161,11 @@ public final class SecureSession {
             appendOutbound(to: &output)
         }
         guard !isTerminal, !ciphertext.isEmpty else { return output }
+        if case .connected = state, hasExpiredHeartbeat(at: now) {
+            fail(.heartbeatTimeout, output: &output)
+            appendOutbound(to: &output)
+            return output
+        }
         var inbound = ciphertext
         if !tls.isHandshakeComplete, !initialRecordInspected {
             pendingInitialHeader.append(ciphertext)
@@ -166,12 +206,7 @@ public final class SecureSession {
     public func tick(at now: TimeInterval) -> SessionOutput {
         var output = SessionOutput()
         guard case .connected = state else { return output }
-        if let lastValidInboundAt, now - lastValidInboundAt >= livenessTimeout {
-            fail(.heartbeatTimeout, output: &output)
-            appendOutbound(to: &output)
-            return output
-        }
-        if pendingPing != nil, let lastPingSentAt, now - lastPingSentAt >= livenessTimeout {
+        if hasExpiredHeartbeat(at: now) {
             fail(.heartbeatTimeout, output: &output)
             appendOutbound(to: &output)
             return output
@@ -183,20 +218,166 @@ public final class SecureSession {
         return output
     }
 
+    private func hasExpiredHeartbeat(at now: TimeInterval) -> Bool {
+        if let lastValidInboundAt, now - lastValidInboundAt >= livenessTimeout {
+            return true
+        }
+        if pendingPing != nil, let lastPingSentAt, now - lastPingSentAt >= livenessTimeout {
+            return true
+        }
+        return false
+    }
+
     public func close() -> SessionOutput {
         var output = SessionOutput()
         switch state {
         case .closed, .failed:
             return output
         default:
+            pendingInputs.removeAll(keepingCapacity: true)
+            projectedPendingFrameCount = 0
             state = .closed
             output.events.append(.stateChanged(.closed))
         }
         return output
     }
 
-    public func sendPointerMove(_ delta: PointerDelta) -> SessionOutput {
+    @discardableResult
+    public func enqueuePointerMove(_ delta: PointerDelta) -> SessionOutput {
         var output = SessionOutput()
+        guard role == .client, case .connected = state,
+              PointerMovePayload.encode(delta) != nil else {
+            return output
+        }
+        guard delta.dx != 0 || delta.dy != 0 else { return output }
+        if case .pointerMove(let accumulated)? = pendingInputs.last {
+            let combined = PointerDelta(
+                dx: accumulated.dx + delta.dx,
+                dy: accumulated.dy + delta.dy
+            )
+            guard combined.isFinite else {
+                fail(.internalFailure, output: &output)
+                return output
+            }
+            pendingInputs[pendingInputs.count - 1] = .pointerMove(
+                combined
+            )
+            let frames = projectedFrameCount(for: combined)
+            let previousFrames = projectedFrameCount(for: accumulated)
+            guard projectedPendingFrameCount - previousFrames + frames
+                    <= Self.maximumProjectedPendingFrames else {
+                fail(.internalFailure, output: &output)
+                return output
+            }
+            projectedPendingFrameCount += frames - previousFrames
+        } else {
+            guard pendingInputs.count < Self.maximumPendingInputRuns,
+                  projectedPendingFrameCount < Self.maximumProjectedPendingFrames else {
+                fail(.internalFailure, output: &output)
+                return output
+            }
+            pendingInputs.append(.pointerMove(delta))
+            projectedPendingFrameCount += 1
+        }
+        return output
+    }
+
+    @discardableResult
+    public func enqueueScroll(_ delta: ScrollDelta) -> SessionOutput {
+        var output = SessionOutput()
+        guard role == .client, case .connected = state,
+              ScrollPayload.encode(delta) != nil else {
+            return output
+        }
+        guard delta.dx != 0 || delta.dy != 0 else { return output }
+        if case .scroll(let accumulated)? = pendingInputs.last {
+            let combined = ScrollDelta(
+                dx: accumulated.dx + delta.dx,
+                dy: accumulated.dy + delta.dy
+            )
+            guard combined.isFinite else {
+                fail(.internalFailure, output: &output)
+                return output
+            }
+            pendingInputs[pendingInputs.count - 1] = .scroll(
+                combined
+            )
+            let frames = projectedFrameCount(for: combined)
+            let previousFrames = projectedFrameCount(for: accumulated)
+            guard projectedPendingFrameCount - previousFrames + frames
+                    <= Self.maximumProjectedPendingFrames else {
+                fail(.internalFailure, output: &output)
+                return output
+            }
+            projectedPendingFrameCount += frames - previousFrames
+        } else {
+            guard pendingInputs.count < Self.maximumPendingInputRuns,
+                  projectedPendingFrameCount < Self.maximumProjectedPendingFrames else {
+                fail(.internalFailure, output: &output)
+                return output
+            }
+            pendingInputs.append(.scroll(delta))
+            projectedPendingFrameCount += 1
+        }
+        return output
+    }
+
+    @discardableResult
+    public func enqueueLeftClick(_ count: PointerClickCount) -> SessionOutput {
+        enqueueBoundary(.leftClick(count))
+    }
+
+    @discardableResult
+    public func enqueueRightClick() -> SessionOutput {
+        enqueueBoundary(.rightClick)
+    }
+
+    @discardableResult
+    public func enqueueDragStart() -> SessionOutput {
+        enqueueBoundary(.dragStart)
+    }
+
+    @discardableResult
+    public func enqueueDragEnd() -> SessionOutput {
+        enqueueBoundary(.dragEnd)
+    }
+
+    public func flushPendingInput() -> SessionOutput {
+        var output = SessionOutput()
+        let inputs = pendingInputs
+        pendingInputs.removeAll(keepingCapacity: true)
+        projectedPendingFrameCount = 0
+        guard role == .client, case .connected = state else {
+            return output
+        }
+        for input in inputs {
+            guard !isTerminal else { break }
+            switch input {
+            case .pointerMove(let delta):
+                transmitPointerMove(delta, output: &output)
+            case .scroll(let delta):
+                transmitScroll(delta, output: &output)
+            case .leftClick(let count):
+                transmit(.leftClick, payload: PointerClickPayload.encode(count), output: &output)
+            case .rightClick:
+                transmit(.rightClick, payload: Data(), output: &output)
+            case .dragStart:
+                transmit(.dragStart, payload: Data(), output: &output)
+            case .dragEnd:
+                transmit(.dragEnd, payload: Data(), output: &output)
+            }
+        }
+        appendOutbound(to: &output)
+        return output
+    }
+
+    func discardPendingInput() {
+        pendingInputs.removeAll(keepingCapacity: true)
+        projectedPendingFrameCount = 0
+    }
+
+    public func sendPointerMove(_ delta: PointerDelta) -> SessionOutput {
+        var output = flushPendingInput()
         guard role == .client, case .connected = state,
               let payload = PointerMovePayload.encode(delta) else {
             return output
@@ -207,7 +388,7 @@ public final class SecureSession {
     }
 
     public func sendLeftClick(_ count: PointerClickCount) -> SessionOutput {
-        var output = SessionOutput()
+        var output = flushPendingInput()
         guard role == .client, case .connected = state else {
             return output
         }
@@ -217,7 +398,7 @@ public final class SecureSession {
     }
 
     public func sendRightClick() -> SessionOutput {
-        var output = SessionOutput()
+        var output = flushPendingInput()
         guard role == .client, case .connected = state else {
             return output
         }
@@ -227,7 +408,7 @@ public final class SecureSession {
     }
 
     public func sendScroll(_ delta: ScrollDelta) -> SessionOutput {
-        var output = SessionOutput()
+        var output = flushPendingInput()
         guard role == .client, case .connected = state,
               let payload = ScrollPayload.encode(delta) else {
             return output
@@ -246,13 +427,103 @@ public final class SecureSession {
     }
 
     private func sendDragBoundary(_ type: WireMessageType) -> SessionOutput {
-        var output = SessionOutput()
+        var output = flushPendingInput()
         guard role == .client, case .connected = state else {
             return output
         }
         transmit(type, payload: Data(), output: &output)
         appendOutbound(to: &output)
         return output
+    }
+
+    private func enqueueBoundary(_ input: PendingInput) -> SessionOutput {
+        var output = SessionOutput()
+        guard role == .client, case .connected = state else {
+            return output
+        }
+        guard pendingInputs.count < Self.maximumPendingInputRuns,
+              projectedPendingFrameCount < Self.maximumProjectedPendingFrames else {
+            fail(.internalFailure, output: &output)
+            return output
+        }
+        pendingInputs.append(input)
+        projectedPendingFrameCount += 1
+        return output
+    }
+
+    private func projectedFrameCount(for delta: PointerDelta) -> Int {
+        projectedFrameCount(
+            dx: delta.dx,
+            dy: delta.dy,
+            maximum: PointerMovePayload.maximumComponentMagnitude
+        )
+    }
+
+    private func projectedFrameCount(for delta: ScrollDelta) -> Int {
+        projectedFrameCount(
+            dx: delta.dx,
+            dy: delta.dy,
+            maximum: ScrollPayload.maximumComponentMagnitude
+        )
+    }
+
+    private func projectedFrameCount(dx: Double, dy: Double, maximum: Double) -> Int {
+        let largest = max(abs(dx), abs(dy))
+        let needed = ceil(largest / maximum)
+        let limit = Double(Self.maximumProjectedPendingFrames + 1)
+        return Int(min(limit, max(1, needed)))
+    }
+
+    private func transmitPointerMove(_ delta: PointerDelta, output: inout SessionOutput) {
+        var remainingX = delta.dx
+        var remainingY = delta.dy
+        let maximum = PointerMovePayload.maximumComponentMagnitude
+        while abs(remainingX) > maximum || abs(remainingY) > maximum {
+            let chunk = PointerDelta(
+                dx: max(-maximum, min(maximum, remainingX)),
+                dy: max(-maximum, min(maximum, remainingY))
+            )
+            guard let payload = PointerMovePayload.encode(chunk) else {
+                fail(.internalFailure, output: &output)
+                return
+            }
+            transmit(.pointerMove, payload: payload, output: &output)
+            guard !isTerminal else { return }
+            remainingX -= chunk.dx
+            remainingY -= chunk.dy
+        }
+        let remainder = PointerDelta(dx: remainingX, dy: remainingY)
+        guard remainder.dx != 0 || remainder.dy != 0,
+              let payload = PointerMovePayload.encode(remainder) else {
+            return
+        }
+        transmit(.pointerMove, payload: payload, output: &output)
+    }
+
+    private func transmitScroll(_ delta: ScrollDelta, output: inout SessionOutput) {
+        var remainingX = delta.dx
+        var remainingY = delta.dy
+        let maximum = ScrollPayload.maximumComponentMagnitude
+        while abs(remainingX) > maximum || abs(remainingY) > maximum {
+            let chunk = ScrollDelta(
+                dx: max(-maximum, min(maximum, remainingX)),
+                dy: max(-maximum, min(maximum, remainingY))
+            )
+            guard let payload = ScrollPayload.encode(chunk) else {
+                fail(.internalFailure, output: &output)
+                return
+            }
+            transmit(.scroll, payload: payload, output: &output)
+            guard !isTerminal else { return }
+            remainingX -= chunk.dx
+            remainingY -= chunk.dy
+        }
+        let remainder = ScrollDelta(dx: remainingX, dy: remainingY)
+        guard remainder.dx != 0 || remainder.dy != 0,
+              let payload = ScrollPayload.encode(remainder) else {
+            return
+        }
+        transmit(.scroll, payload: payload, output: &output)
     }
 
     private var isTerminal: Bool {
@@ -266,6 +537,8 @@ public final class SecureSession {
 
     private func fail(_ error: SessionError, output: inout SessionOutput) {
         guard !isTerminal else { return }
+        pendingInputs.removeAll(keepingCapacity: true)
+        projectedPendingFrameCount = 0
         state = .failed(error)
         output.events.append(.stateChanged(state))
     }

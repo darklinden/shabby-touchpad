@@ -33,6 +33,8 @@ public final class TouchpadClient {
     private let discovery: ReceiverDiscovering
     private let credentials: CredentialSet
     private let configurationError: CredentialLoadError?
+    private let sessionTiming: SessionTiming
+    private let clock: () -> TimeInterval
     private let queue = DispatchQueue(label: "dev.shabby.touchpad.client")
     private var running = false
     private var snapshot = DiscoverySnapshot()
@@ -46,11 +48,15 @@ public final class TouchpadClient {
     public init(
         credentials: CredentialSet,
         configurationError: CredentialLoadError? = nil,
-        discovery: ReceiverDiscovering = BonjourReceiverDiscovery()
+        discovery: ReceiverDiscovering = BonjourReceiverDiscovery(),
+        sessionTiming: SessionTiming = .standard,
+        clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
         self.credentials = credentials
         self.configurationError = configurationError
         self.discovery = discovery
+        self.sessionTiming = sessionTiming
+        self.clock = clock
         discovery.onSnapshot = { [weak self] snapshot in
             self?.queue.async { self?.receive(snapshot) }
         }
@@ -270,16 +276,23 @@ public final class TouchpadClient {
         let connection = NWConnection(to: endpoint, using: parameters)
         let session: SecureSession
         do {
-            session = try SecureSession(role: .client, credential: credential)
+            session = try SecureSession(
+                role: .client,
+                credential: credential,
+                heartbeatInterval: sessionTiming.heartbeatInterval,
+                livenessTimeout: sessionTiming.livenessTimeout
+            )
         } catch {
             setState(.failed(.authenticationFailed(.internalFailure)))
             return
         }
         let channel = SessionChannel(
-            connection: connection,
+            transport: NetworkSessionTransport(connection: connection),
             session: session,
             queue: queue,
-            connectionTimeout: 4
+            connectionTimeout: 4,
+            timing: sessionTiming,
+            clock: clock
         )
         active = ActiveAttempt(candidate: candidate, channel: channel, session: session)
         setState(.connecting(candidate))

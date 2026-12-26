@@ -58,6 +58,8 @@ public final class ReceiverServer {
     private let pointerInjector: PointerInjecting
     private let queue = DispatchQueue(label: "dev.shabby.touchpad.receiver")
     private let queueKey = DispatchSpecificKey<UInt8>()
+    private let sessionTiming: SessionTiming
+    private let clock: () -> TimeInterval
     private var listener: NWListener?
     private var activeChannel: SessionChannel?
     private var availabilityTimer: DispatchSourceTimer?
@@ -72,10 +74,14 @@ public final class ReceiverServer {
     public init(
         credentials: CredentialSet,
         serviceName: String? = nil,
-        pointerInjector: PointerInjecting
+        pointerInjector: PointerInjecting,
+        sessionTiming: SessionTiming = .standard,
+        clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
         self.credentials = credentials
         self.pointerInjector = pointerInjector
+        self.sessionTiming = sessionTiming
+        self.clock = clock
         observedInjectionAvailability = pointerInjector.availability
         if let serviceName {
             self.serviceName = serviceName
@@ -245,15 +251,30 @@ public final class ReceiverServer {
     }
 
     private func accept(_ connection: NWConnection) {
+        acceptLocked(transport: NetworkSessionTransport(connection: connection))
+    }
+
+    func acceptTransport(_ transport: any SessionTransport) {
+        queue.async { [weak self] in
+            self?.acceptLocked(transport: transport)
+        }
+    }
+
+    private func acceptLocked(transport: any SessionTransport) {
         guard running, activeChannel == nil, let credential = credentials.activeCredential else {
-            connection.cancel()
+            transport.cancel()
             return
         }
         let session: SecureSession
         do {
-            session = try SecureSession(role: .server, credential: credential)
+            session = try SecureSession(
+                role: .server,
+                credential: credential,
+                heartbeatInterval: sessionTiming.heartbeatInterval,
+                livenessTimeout: sessionTiming.livenessTimeout
+            )
         } catch {
-            connection.cancel()
+            transport.cancel()
             return
         }
         var next = status
@@ -262,9 +283,11 @@ public final class ReceiverServer {
             publish(next)
         }
         let channel = SessionChannel(
-            connection: connection,
+            transport: transport,
             session: session,
-            queue: queue
+            queue: queue,
+            timing: sessionTiming,
+            clock: clock
         )
         activeChannel = channel
         channel.onSessionEvent = { [weak self] event in
@@ -325,17 +348,15 @@ public final class ReceiverServer {
         case .dragEnded:
             injectDragEnd(from: channel)
         case .stateChanged(.failed(let error)):
-            pointerAccumulator.reset()
-            scrollAccumulator.reset()
-            injectionRejection = nil
-            ignoresMotionUntilDragEnd = false
+            releaseHeldButtonAfterSessionEndLocked()
             let availability = pointerInjector.availability
             observedInjectionAvailability = availability
+            let reported = reportedAvailabilityLocked(actual: availability)
             var next = status
             next.phase = next.advertisement == nil ? .error : .waiting
             next.connectedClient = nil
             next.lastClientError = error
-            next.injectionAvailability = availability
+            next.injectionAvailability = reported
             publish(next)
             log("rejected client session: \(error)")
         case .stateChanged:
@@ -489,6 +510,31 @@ public final class ReceiverServer {
         }
     }
 
+    private func releaseHeldButtonAfterSessionEndLocked() {
+        pointerAccumulator.reset()
+        scrollAccumulator.reset()
+        ignoresMotionUntilDragEnd = false
+        if heldButton != nil {
+            if case .dragLeft(let count) = heldButton {
+                heldButton = .releasingDragLeft(count)
+            }
+            if releaseHeldButtonLocked() {
+                injectionRejection = nil
+            }
+        } else {
+            injectionRejection = nil
+        }
+    }
+
+    private func reportedAvailabilityLocked(
+        actual: PointerInjectionAvailability
+    ) -> PointerInjectionAvailability {
+        if let rejection = injectionRejection, actual == .available {
+            return .unavailable(rejection)
+        }
+        return actual
+    }
+
     private func attemptReleaseBeforeStoppingLocked() {
         guard heldButton != nil, pointerInjector.availability == .available else {
             return
@@ -590,12 +636,7 @@ public final class ReceiverServer {
                 injectionRejection = nil
             }
         }
-        let reported: PointerInjectionAvailability
-        if let rejection = injectionRejection, actual == .available {
-            reported = .unavailable(rejection)
-        } else {
-            reported = actual
-        }
+        let reported = reportedAvailabilityLocked(actual: actual)
         var next = status
         var changed = false
         if next.injectionAvailability != reported {
@@ -623,16 +664,13 @@ public final class ReceiverServer {
     private func transportFailed(for channel: SessionChannel?) {
         guard running, let channel, activeChannel === channel else { return }
         guard status.connectedClient != nil || status.phase == .connected else { return }
-        pointerAccumulator.reset()
-        scrollAccumulator.reset()
-        injectionRejection = nil
-        ignoresMotionUntilDragEnd = false
+        releaseHeldButtonAfterSessionEndLocked()
         let availability = pointerInjector.availability
         observedInjectionAvailability = availability
         var next = status
         next.phase = next.advertisement == nil ? .error : .waiting
         next.connectedClient = nil
-        next.injectionAvailability = availability
+        next.injectionAvailability = reportedAvailabilityLocked(actual: availability)
         publish(next)
         log("client transport closed")
     }
