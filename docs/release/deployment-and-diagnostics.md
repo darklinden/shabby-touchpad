@@ -43,13 +43,15 @@ iPhone 12／iOS 18.7.1 与当前 Mac。以下命令均在仓库根目录执行�
 Debug 构建用于开发，Release 验收应使用：
 
 ```bash
-xcodebuild -project ShabbyTouchpad.xcodeproj -scheme ShabbyTouchpadMac \
-  -configuration Release -destination 'platform=macOS,arch=arm64' \
-  -derivedDataPath build/DerivedDataReleaseMac -allowProvisioningUpdates build
+scripts/build-mac-release.sh
 codesign --verify --deep --strict --verbose=2 \
   build/DerivedDataReleaseMac/Build/Products/Release/ShabbyTouchpadMac.app
 open build/DerivedDataReleaseMac/Build/Products/Release/ShabbyTouchpadMac.app
 ```
+
+脚本无额外参数，使用 Release 配置、`platform=macOS,arch=arm64` 和固定 DerivedData 路径
+`build/DerivedDataReleaseMac`；成功时打印完整 app 路径，可用 `--help` 查看用法。需要自定义工程参数时，
+可直接运行 `xcodebuild` 并指定所需参数。
 
 把 app 放在稳定位置再授权。它使用 Apple Development 证书签名，同一证书签名的后续重建通常保留辅助功能授权；
 换证书、换 Team 或从 ad-hoc 构建迁移后需要重新授权。应用没有登录项、守护进程或开机自启。

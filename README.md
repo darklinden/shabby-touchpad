@@ -38,6 +38,7 @@ Mac，由公开辅助功能接口注入光标、左键单击、普通双击、�
 - `scripts/bootstrap-openssl.sh`：校验官方源码哈希并构建三平台静态 OpenSSL 的 `OpenSSL.xcframework`。
 - `scripts/provision.sh`：生成并注入一次部署的随机 256 位 PSK 与公开密钥编号。
 - `scripts/verify-release.sh`：读取 Git 索引 blob，拒绝 `Tests/` 外被跟踪文件中的夹具定义字节、生产源码中的任意 32 字节 Base64 密钥，以及指定 Mac 发布包中的内嵌部署资源或编码夹具 PSK；只输出路径与规则结果。
+- `scripts/build-mac-release.sh`：使用 Release 配置构建 arm64 Mac 接收端到 `build/DerivedDataReleaseMac`，成功后输出 app 路径。
 - [部署与诊断指南](docs/release/deployment-and-diagnostics.md)、[最终验收与发布说明](docs/evidence/10-device-acceptance-and-release-notes.md)。
 - [真实基线证据](docs/evidence/01-secure-lan-session.md) 与 `docs/evidence/images/` 下的模拟器及物理 iPhone 截图。
 
@@ -128,9 +129,7 @@ Mac 目标使用当前登录账户的 Apple Development 证书与团队 `YOUR_TE
 辅助功能授权和发布凭据卫生检查：
 
 ```bash
-xcodebuild -project ShabbyTouchpad.xcodeproj -scheme ShabbyTouchpadMac \
-  -configuration Release -destination 'platform=macOS,arch=arm64' \
-  -derivedDataPath build/DerivedDataReleaseMac -allowProvisioningUpdates build
+scripts/build-mac-release.sh
 scripts/verify-release.sh \
   --mac-app "$PWD/build/DerivedDataReleaseMac/Build/Products/Release/ShabbyTouchpadMac.app"
 open build/DerivedDataReleaseMac/Build/Products/Release/ShabbyTouchpadMac.app
