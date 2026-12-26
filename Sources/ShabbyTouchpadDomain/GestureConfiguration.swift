@@ -298,6 +298,14 @@ public final class TouchpadInput {
         engine.cancel()
     }
 
+    public func resume(with preferences: TouchpadPreferences? = nil) {
+        if let preferences {
+            self.preferences = preferences.normalized
+        }
+        engine = GestureEngine(configuration: self.preferences.gestureConfiguration, surface: surface)
+        isPaused = false
+    }
+
     public func cancelCurrentGesture() {
         engine.cancel()
     }
@@ -305,13 +313,5 @@ public final class TouchpadInput {
     public func updateSurface(_ surface: TouchSurface?) {
         self.surface = surface
         engine.updateSurface(surface)
-    }
-
-    public func resume(with preferences: TouchpadPreferences? = nil) {
-        if let preferences {
-            self.preferences = preferences.normalized
-        }
-        engine = GestureEngine(configuration: self.preferences.gestureConfiguration, surface: surface)
-        isPaused = false
     }
 }

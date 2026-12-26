@@ -8,7 +8,7 @@ public final class GestureEngine {
         let origin: TouchPoint
         let startedAt: TimeInterval
         let clickCount: PointerClickCount
-        let isPalmRejected: Bool
+        let landedInPalmGuard: Bool
         var lastLocation: TouchPoint
         var lastTimestamp: TimeInterval
         var buffered: PointerDelta = .zero
@@ -200,7 +200,7 @@ public final class GestureEngine {
             origin: sample.location,
             startedAt: sample.timestamp,
             clickCount: clickCount,
-            isPalmRejected: surface.map { configuration.palmRejection.contains(sample.location, in: $0) } ?? false,
+            landedInPalmGuard: surface.map { configuration.palmRejection.contains(sample.location, in: $0) } ?? false,
             lastLocation: sample.location,
             lastTimestamp: sample.timestamp
         )
@@ -224,17 +224,17 @@ public final class GestureEngine {
         guard activeTouches.count == 1 || current.isMoving else {
             return []
         }
-        if current.isPalmRejected {
+        if current.landedInPalmGuard {
             current.lastLocation = sample.location
             if sample.timestamp >= current.lastTimestamp {
                 current.lastTimestamp = sample.timestamp
             }
-            if sample.timestamp < current.startedAt
-                || sample.timestamp - current.startedAt > configuration.clickTimeLimit
-                || hypot(
-                    sample.location.x - current.origin.x,
-                    sample.location.y - current.origin.y
-                ) > configuration.movementTolerance {
+            if exceedsClickTolerance(
+                startedAt: current.startedAt,
+                origin: current.origin,
+                location: sample.location,
+                timestamp: sample.timestamp
+            ) {
                 current.isClickEligible = false
             }
             candidate = current
@@ -333,7 +333,7 @@ public final class GestureEngine {
             sample.location.x - current.origin.x,
             sample.location.y - current.origin.y
         )
-        guard !current.isPalmRejected else {
+        guard !current.landedInPalmGuard else {
             return []
         }
         guard sample.timestamp >= current.startedAt,
@@ -361,11 +361,12 @@ public final class GestureEngine {
             currentChord.isClickEligible = false
             return []
         }
-        if sample.timestamp - touch.startedAt > configuration.clickTimeLimit
-            || hypot(
-                sample.location.x - touch.origin.x,
-                sample.location.y - touch.origin.y
-            ) > configuration.movementTolerance {
+        if exceedsClickTolerance(
+            startedAt: touch.startedAt,
+            origin: touch.origin,
+            location: sample.location,
+            timestamp: sample.timestamp
+        ) {
             currentChord.isClickEligible = false
         }
         currentChord.lastTimestamp = sample.timestamp
@@ -434,6 +435,17 @@ public final class GestureEngine {
            firstRetained > 0 {
             chord.samples.removeFirst(firstRetained)
         }
+    }
+
+    private func exceedsClickTolerance(
+        startedAt: TimeInterval,
+        origin: TouchPoint,
+        location: TouchPoint,
+        timestamp: TimeInterval
+    ) -> Bool {
+        timestamp < startedAt
+            || timestamp - startedAt > configuration.clickTimeLimit
+            || hypot(location.x - origin.x, location.y - origin.y) > configuration.movementTolerance
     }
 
     private func centroid(_ points: [TouchPoint]) -> TouchPoint {

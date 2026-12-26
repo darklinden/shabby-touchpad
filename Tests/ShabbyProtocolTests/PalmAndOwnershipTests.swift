@@ -180,6 +180,18 @@ final class PalmAndOwnershipTests: XCTestCase {
         }
     }
 
+    func testSimultaneousTwoFingerTapWithIdenticalTimestampsProducesSingleRightClick() throws {
+        let engine = makeEngine()
+        let second = TouchIdentifier(rawValue: 2)
+        let firstOrigin = TouchPoint(x: 8, y: 180)
+        let secondOrigin = TouchPoint(x: 50, y: 190)
+
+        XCTAssertEqual(engine.handle(sample(.began, firstOrigin, at: 1, identifier: finger)), [])
+        XCTAssertEqual(engine.handle(sample(.began, secondOrigin, at: 1, identifier: second)), [])
+        XCTAssertEqual(engine.handle(sample(.ended, firstOrigin, at: 1.05, identifier: finger)), [])
+        XCTAssertEqual(engine.handle(sample(.ended, secondOrigin, at: 1.05, identifier: second)), [.rightClick])
+    }
+
     func testTwoFingerScrollWithMembersInSideAndBottomBandsStaysScrollOnly() throws {
         let engine = makeEngine()
         let second = TouchIdentifier(rawValue: 2)
@@ -365,6 +377,39 @@ final class PalmAndOwnershipTests: XCTestCase {
         XCTAssertEqual(
             engine.handle(sample(.moved, TouchPoint(x: firstOrigin.x + 20, y: firstOrigin.y), at: 1.22, identifier: next)),
             [.pointerMoved(PointerDelta(dx: 20, dy: 0))]
+        )
+    }
+
+    func testCancellingOwnedMovingFingerStopsOutputAndSuppressesExtraUntilItLifts() throws {
+        let engine = makeEngine()
+        let first = finger
+        let extra = TouchIdentifier(rawValue: 2)
+        let next = TouchIdentifier(rawValue: 3)
+        let origin = TouchPoint(x: 300, y: 180)
+
+        XCTAssertEqual(engine.handle(sample(.began, origin, at: 1, identifier: first)), [])
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 330, y: 180), at: 1.02, identifier: first)),
+            [.pointerMoved(PointerDelta(dx: 30, dy: 0))]
+        )
+        XCTAssertEqual(engine.handle(sample(.began, TouchPoint(x: 500, y: 220), at: 1.03, identifier: extra)), [])
+        XCTAssertEqual(
+            engine.handle(sample(.cancelled, TouchPoint(x: 330, y: 180), at: 1.04, identifier: first)),
+            []
+        )
+        XCTAssertFalse(engine.isInertiaActive)
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: 600, y: 280), at: 1.05, identifier: extra)),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(sample(.ended, TouchPoint(x: 600, y: 280), at: 1.08, identifier: extra)),
+            []
+        )
+        XCTAssertEqual(engine.handle(sample(.began, origin, at: 1.2, identifier: next)), [])
+        XCTAssertEqual(
+            engine.handle(sample(.moved, TouchPoint(x: origin.x + 10, y: origin.y), at: 1.22, identifier: next)),
+            [.pointerMoved(PointerDelta(dx: 10, dy: 0))]
         )
     }
 
