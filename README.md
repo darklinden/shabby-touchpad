@@ -9,7 +9,9 @@
 [06: 唯一拖拽：三指拖动](.scratch/touchpad/issues/06-three-finger-drag.md) 与
 [07: 抖动下不重放，边界不丢失](.scratch/touchpad/issues/07-jitter-resilient-input.md)、
 [08: 断连、旋转与生命周期安全释放](.scratch/touchpad/issues/08-lifecycle-fail-safe-release.md)、
-[09: 预置密钥自动匹配与轮换](.scratch/touchpad/issues/09-key-ring-rotation.md)：
+[09: 预置密钥自动匹配与轮换](.scratch/touchpad/issues/09-key-ring-rotation.md)，
+并交付工单 10 的[部署、安装、轮换与诊断指南](docs/release/deployment-and-diagnostics.md)及
+[设备验收与发布说明](docs/evidence/10-device-acceptance-and-release-notes.md)：
 设备通过 Bonjour 发现，使用标准 TLS 1.3 外部预共享密钥完成双向认证，再把单指相对移动经认证加密会话送到
 Mac，由公开辅助功能接口注入光标、左键单击、普通双击、双指右键、二维像素滚动与惯性，以及经一次触觉确认后
 按三指相对位移保持左键的拖动。发送积压时指针移动与滚动分别累计合并，点击、拖拽边界保持不变；接收端在心跳超时后
@@ -21,6 +23,10 @@ Mac，由公开辅助功能接口注入光标、左键单击、普通双击、�
 补齐安全释放，其他仍启用的条目与更新后的客户端继续可用；未知新钥不会被首次信任或自动尝试。
 键盘与剪贴板尚未实现。
 
+候选 `0.1.0`（build `1`）已完成自动化、真实系统移动薄冒烟、两端签名 Release 构建以及当前局域网下的真实 TLS 1.3／
+密钥轮换基线；**物理手势、异常中断、家庭／公司现场网络与性能测量仍未完成人工验收，不把候选作为已验收正式版本发布。**
+逐项状态、证据与复测方法以[最终验收记录](docs/evidence/10-device-acceptance-and-release-notes.md)为准。
+
 ## 组成
 
 - `Sources/CTLSCore`：OpenSSL 4.1.1 的薄 C 封装，直接使用标准 TLS 1.3 external PSK API。
@@ -31,6 +37,8 @@ Mac，由公开辅助功能接口注入光标、左键单击、普通双击、�
 - `Tests/ShabbyProtocolTests`：不替换 TLS、认证或密码实现的确定性测试，以及真实本机 TCP/Bonjour 路径的集成测试。
 - `scripts/bootstrap-openssl.sh`：校验官方源码哈希并构建三平台静态 OpenSSL 的 `OpenSSL.xcframework`。
 - `scripts/provision.sh`：生成并注入一次部署的随机 256 位 PSK 与公开密钥编号。
+- `scripts/verify-release.sh`：读取 Git 索引 blob，拒绝 `Tests/` 外被跟踪文件中的夹具定义字节、生产源码中的任意 32 字节 Base64 密钥，以及指定 Mac 发布包中的内嵌部署资源或编码夹具 PSK；只输出路径与规则结果。
+- [部署与诊断指南](docs/release/deployment-and-diagnostics.md)、[最终验收与发布说明](docs/evidence/10-device-acceptance-and-release-notes.md)。
 - [真实基线证据](docs/evidence/01-secure-lan-session.md) 与 `docs/evidence/images/` 下的模拟器及物理 iPhone 截图。
 
 ## 构建准备
@@ -83,6 +91,16 @@ PSK 是安装包内的对称秘密，持有者可提取。持有者既能冒充�
 本项目不提供抗提取、设备证明、逐设备身份或抗克隆，只适合个人自用和可信局域网。
 Bonjour、日志、错误、界面和仓库只包含公开编号、服务名、协议版本、端口与会话算法名称。
 
+**开源仓库与公开二进制不得包含生产密钥。** 仓库里的固定 PSK 只在 `Tests/` 作为公开测试夹具存在，禁止用于真实部署；
+不提交 `receiver.json`、`PrivateDeployment.plist`、`deployments/`、`backups/` 或带真实部署资源的构建产物。
+公开可分发的是不含密钥、运行时只从本机 owner-only 配置读取凭据的 Mac 接收端；含 `PrivateDeployment.plist` 的 iPhone app／IPA
+属于私有部署产物，不得上传到公开 Release、公开 CI artifacts 或共享位置。使用真实凭据前按[部署指南](docs/release/deployment-and-diagnostics.md)
+生成自己的部署；公开 Mac 包前运行：
+
+```bash
+scripts/verify-release.sh --mac-app path/to/ShabbyTouchpadMac.app
+```
+
 ## 构建与运行
 
 ### macOS 菜单栏接收端
@@ -105,6 +123,18 @@ Mac 目标使用当前登录账户的 Apple Development 证书与团队 `YOUR_TE
 “停止时按键释放失败”，按钮变为“重试释放并退出”，不会把未成功注入当作已经释放或让端口记录继续显示可用。
 
 无凭据、文件不可读、目录或文件权限过宽、格式无效时，应用显示“配置错误”并拒绝开始监听。
+
+上面是 Debug 开发构建；验收或日常使用应构建 Release 候选，并按[部署指南](docs/release/deployment-and-diagnostics.md)完成签名核验、
+辅助功能授权和发布凭据卫生检查：
+
+```bash
+xcodebuild -project ShabbyTouchpad.xcodeproj -scheme ShabbyTouchpadMac \
+  -configuration Release -destination 'platform=macOS,arch=arm64' \
+  -derivedDataPath build/DerivedDataReleaseMac -allowProvisioningUpdates build
+scripts/verify-release.sh \
+  --mac-app "$PWD/build/DerivedDataReleaseMac/Build/Products/Release/ShabbyTouchpadMac.app"
+open build/DerivedDataReleaseMac/Build/Products/Release/ShabbyTouchpadMac.app
+```
 
 首次使用前须在“系统设置 → 隐私与安全性 → 辅助功能”允许 Shabby Touchpad。权限检查同时确认
 `AXIsProcessTrusted()` 与 `CGPreflightPostEventAccess()`；未授权、授权在运行中被撤销、系统无法创建事件或拒绝
@@ -335,7 +365,7 @@ xcodebuild -project ShabbyTouchpad.xcodeproj -scheme ShabbyProtocol \
 xcrun xctest DerivedData/Build/Products/Debug/ShabbyProtocolTests.xctest
 ```
 
-当前 170 个测试中 169 个默认执行并通过，1 个真实系统注入冒烟默认跳过：正确双向握手与心跳、错误凭证、分片/畸形前缀的未认证应用数据、
+当前 179 个测试中 178 个默认执行并通过，1 个真实系统注入冒烟默认跳过：正确双向握手与心跳、错误凭证、分片/畸形前缀的未认证应用数据、
 密文篡改、密文重放、伪造明文端点、心跳超时、TXT 编解码与畸形输入、凭证校验/脱敏/目录与文件权限、
 缺密钥/无效配置/发现错误/DNS-SD 权限码分类、真实 TCP 通道上的错误 PSK 拒绝与后续成功连接、两个错误候选全部封锁不循环、
 认证失败后的传输失败重试状态；纯手势引擎的轻点时限与位移边界、抖动抑制、普通双击序列、长按与第二击不拖拽、结束样本补发越界移动、倒退时间拒绝、单指只移动、
@@ -383,6 +413,11 @@ OpenSSL 静态归档的旧平台构建告警可能在链接时出现，不代表
 脚本测试覆盖默认单钥、`--rotate` 保留旧条并只新增一把新钥、`--deactivate` 精确移除与拒绝移除最后一项或空编号、
 缺失目标或畸形既有凭据不产生半写入、文件/目录权限及输出不含 PSK。脱敏测试同时检查凭证与文件文档的文本表示不泄漏密钥。
 
+工单 10 新增 `ReleaseHygieneTests` 9 项：干净的源码与接收端产物通过，测试夹具仅允许存在于 `Tests/`；Git 索引中所有非测试的被跟踪文件含夹具定义
+的编码或原始字节即被拒，生产源码另拒任意 32 字节 Base64 密钥，夹具定义本身也取自索引，后续工作树编辑不能替换扫描目标或被提交内容；
+被跟踪的凭据、备份、生成资源或 Mac 包内嵌凭据资源／编码密钥被拒，违规输出不回显秘密；产物规则不把签名哈希或编译代码中自然出现的普通原始字节
+当作凭据。每个用例结束将临时夹具移入系统回收站。显式运行的 1 项真实系统移动薄冒烟也已通过：
+
 保留的薄冒烟测试默认跳过，显式开启后需要宿主进程已获得辅助功能与事件投递权限，会真实注入 ±2 像素相对移动并恢复光标位置：
 
 ```bash
@@ -410,5 +445,10 @@ TLS 1.3 双向 PSK 认证并保持连接；物理触摸拖动真实光标的端�
 
 工单 09 的真实 TLS/TCP、多端匹配、在线轮换、停用释放、脚本与真实进程基线结果见
 [预置密钥轮换证据记录](docs/evidence/09-key-ring-rotation.md)。
+
+工单 10 的最终状态、自动化命令与结果、Release 签名构建、物理 iPhone 12／iOS 18.7.1 与 Apple M6／macOS 27.2.1 上的真实
+Bonjour／56767／回退端口／错误密钥／轮换基线，以及仍未完成的物理手势、异常、现场网络与测量矩阵见
+[设备验收与发布说明](docs/evidence/10-device-acceptance-and-release-notes.md)；使用与排障见
+[部署、安装、轮换与诊断指南](docs/release/deployment-and-diagnostics.md)。候选尚未完成人工签收，issue 保持 `ready-for-human`。
 
 真实基线、物理 iPhone 12 的真机连接与限制见 [证据记录](docs/evidence/01-secure-lan-session.md)。

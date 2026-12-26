@@ -2,6 +2,7 @@
 /vendor/openssl/
 /build/
 /DerivedData/
+/backups/
 /deployments/
 /apps/iOS/ShabbyTouchpad/Generated/*
 !/apps/iOS/ShabbyTouchpad/Generated/.gitkeep
