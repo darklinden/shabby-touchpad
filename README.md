@@ -75,7 +75,9 @@ xcodebuild -project ShabbyTouchpad.xcodeproj -scheme ShabbyTouchpadMac \
 open build/DerivedData/Build/Products/Debug/ShabbyTouchpadMac.app
 ```
 
-项目以本地 ad-hoc “Sign to Run Locally” 签名并启用 Hardened Runtime，不需要开发者团队。应用仅手动启动，
+Mac 目标使用当前登录账户的 Apple Development 证书与团队 `YOUR_TEAM_ID` 自动签名并启用 Hardened Runtime。这样指定要求绑定到稳定的证书身份，
+不再像 ad-hoc 构建那样每次编译都因 cdhash 改变而使既有辅助功能授权失效；同一证书签名的后续重建保留授权。首次启用，或从旧 ad-hoc 构建迁移到
+证书签名后，仍需在“系统设置 → 隐私与安全性 → 辅助功能”重新授权一次。应用仅手动启动，
 不包含登录项、守护进程或自动启动注册。点击菜单栏盾牌打开面板：显示等待、已连接或配置/监听错误；
 等待或连接时显示实际端口、协议版本、公开密钥编号和 Bonjour 服务名；连接后显示 TLS 版本、密码套件与客户端公开编号。
 “退出 Shabby Touchpad”会先停止监听与当前会话再终止应用。

@@ -161,8 +161,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.shabby.touchpad.mac
         INFOPLIST_FILE: apps/Mac/ShabbyTouchpadMac/Info.plist
         GENERATE_INFOPLIST_FILE: NO
-        CODE_SIGN_STYLE: Manual
-        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: YOUR_TEAM_ID
         ENABLE_HARDENED_RUNTIME: YES
         SWIFT_INCLUDE_PATHS:
           - "$(SRCROOT)/Sources/CTLSCore/include"

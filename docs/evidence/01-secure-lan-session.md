@@ -7,7 +7,8 @@ PSK 从未打印或写入本记录。原始构建日志、完整进程日志与�
 ## 环境与结论范围
 
 - 主机：Apple M6 / macOS 27.2.1，Xcode 27.3，Swift 6.4.4。
-- Mac 产物：`ShabbyTouchpadMac.app`，ad-hoc hardened runtime，真实执行接收端、Bonjour 注册与 TCP/TLS 会话。
+- Mac 产物：`ShabbyTouchpadMac.app`，本记录采集时使用 ad-hoc hardened runtime，真实执行接收端、Bonjour 注册与 TCP/TLS 会话。
+  2026-12-26 修复重建后辅助功能授权失效问题时，Mac 目标改为 Apple Development 团队签名；以下原始连接证据保留采集时状态。
 - iOS 产物：`ShabbyTouchpad.app`，由当前源码构建，注入本次生成的私有 plist 资源，安装并在 iPhone 16 Pro 模拟器（iOS 18.3）运行。
   模拟器是原生 iOS 运行环境但**不是物理 iPhone**。
 - 物理 iPhone 12 / iOS 18.7.1：Xcode 登录账户后使用实际个人团队重新签名、安装并启动成功；
