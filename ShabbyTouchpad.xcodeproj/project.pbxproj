@@ -7,11 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		A09A09000000000000000001 /* KeyRingRotationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A09A09000000000000000002 /* KeyRingRotationTests.swift */; };
-		A108A108A108A108A108A102 /* LifecycleFailSafeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A108A108A108A108A108A101 /* LifecycleFailSafeTests.swift */; };
-		A108A108A108A108A108A104 /* TouchpadSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A108A108A108A108A108A103 /* TouchpadSession.swift */; };
-		A108A108A108A108A108A105 /* TouchpadSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A108A108A108A108A108A103 /* TouchpadSession.swift */; };
 		01ACA893953A8A46A9F249D4 /* PointerInjecting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B9E0D52A3BADC91B2A4BB82 /* PointerInjecting.swift */; };
+		078E229B51517EAC921E5F80 /* KeyRingRotationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68582AA98625BBA0BD132250 /* KeyRingRotationTests.swift */; };
 		0A24D47C4FBF299500797876 /* ShabbyTouchpadDomainIOS.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3DBA353F53B38A6DEDF5656F /* ShabbyTouchpadDomainIOS.framework */; };
 		0E328BC6C472357663030826 /* CredentialFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34614F40081F1B77D1533FE2 /* CredentialFiles.swift */; };
 		110112F566A925FB66111FFC /* BonjourMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B6F4CE71931240FF2D05FA0 /* BonjourMetadata.swift */; };
@@ -46,12 +43,14 @@
 		74034DFCF010C464BDFE75A5 /* OpenSSL.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7D2CC7102BAEBFCA06FC1C8C /* OpenSSL.xcframework */; };
 		7443C971A016EE0D54C06E73 /* ReceiverServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41FB9125FD0CBBB59B5D35D8 /* ReceiverServer.swift */; };
 		78C82BDAC30DD21051F30315 /* GestureEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38AB7BBCB4D947CA441E2F4F /* GestureEngine.swift */; };
+		7A12BA3E5A0DCC6CF508CCFE /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B9C045A66D25EFA4CDB84E4C /* Assets.xcassets */; };
 		815F477B9A23B5ECA40981F2 /* libCTLSCoreMac.a in Frameworks */ = {isa = PBXBuildFile; fileRef = EE23C162060B093C8D3FEC04 /* libCTLSCoreMac.a */; };
 		8900DC6CAC01D9771C8C27B6 /* Credentials.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2AB0B315825DDB1F32A1FBA /* Credentials.swift */; };
 		8B7D5AEEFAA64188E0B8CAF7 /* PointerMotionAccumulatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74B3495D56BD7E8EA2ACE77E /* PointerMotionAccumulatorTests.swift */; };
 		8D7DCE0AAB9E537865F95547 /* ShabbyTouchpadMacApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47D93AB0A5EC3B3FC402D319 /* ShabbyTouchpadMacApp.swift */; };
 		8DA9C023E49DCE49103C53DA /* GestureConfigurationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 281E4D07C91F24032AADC2C0 /* GestureConfigurationTests.swift */; };
 		93C9F3CA2B1659E081C0B0F5 /* PalmAndOwnershipTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F9A25D9948D6A0E79356BB7 /* PalmAndOwnershipTests.swift */; };
+		945FAECD2F370A8805DBC5CF /* TouchpadSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECAD5668FFEA83A13EE27669 /* TouchpadSession.swift */; };
 		954B4DD855769BEAF2F1AF92 /* AccessibilityPointerInjector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FFED061E30910C09E0FA776 /* AccessibilityPointerInjector.swift */; };
 		964E1970A5ADDF9AA2E1983F /* PointerMotionAccumulator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29538EE6513FC5AA377004A6 /* PointerMotionAccumulator.swift */; };
 		9AB3BB5D723802A62ED06EC9 /* PointerMovePayload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BF823DB5EE7059869C81E27 /* PointerMovePayload.swift */; };
@@ -62,10 +61,12 @@
 		A42355909A95829C8CE59844 /* ShabbyProtocol.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 0283A0BD03569238A905DF80 /* ShabbyProtocol.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		A68D7DDD2429F1A3AFCF014D /* SessionError.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E0A2A31DEA5B04E04975E60 /* SessionError.swift */; };
 		ADDA0BD414FF50802402857D /* CTLSCore.h in CopyFiles */ = {isa = PBXBuildFile; fileRef = 5F471348B7DEF24C4F6F5B06 /* CTLSCore.h */; };
+		AF16077D848F5F01E6FC1550 /* LifecycleFailSafeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 206573CCEAF319E49718F018 /* LifecycleFailSafeTests.swift */; };
 		AF58C0E04DDDB70EA51776BE /* libCTLSCoreIOS.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 19D78517BD0E288D66AE1299 /* libCTLSCoreIOS.a */; };
 		AF6A9A658BDDEE68523AC0BD /* ShabbyTouchpadDomainIOS.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 3DBA353F53B38A6DEDF5656F /* ShabbyTouchpadDomainIOS.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		B3152C7774A7A78AF25ED72C /* PointerProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9441082A912E30B5A88D0D0 /* PointerProtocolTests.swift */; };
 		B369BA997352CA8F1E374F97 /* GestureConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B958E2780E5756195E45483 /* GestureConfiguration.swift */; };
+		B42DD5139C19E026DF53F7EB /* TouchpadSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECAD5668FFEA83A13EE27669 /* TouchpadSession.swift */; };
 		C10FA88F85C1EC570D2DA4AA /* ShabbyTouchpadApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E24AC0D284C959E7FEE0AF9 /* ShabbyTouchpadApp.swift */; };
 		C54B88AD847A3C8E283BDB2F /* TLSConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = F985109E5B178A36201F1EFF /* TLSConnection.swift */; };
 		C90525120BD08D8457BA6E50 /* ShabbyTouchpadDomainMac.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A99E7B415D791CB0E2500E5E /* ShabbyTouchpadDomainMac.framework */; };
@@ -75,6 +76,7 @@
 		D662649E0EB6CE592DA0C8FD /* AccessibilityPointerInjector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FFED061E30910C09E0FA776 /* AccessibilityPointerInjector.swift */; };
 		D84C5B39D03A5104F5BC4EC8 /* ReceiverInjectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B62B54659B8E2A6C74E296F1 /* ReceiverInjectionTests.swift */; };
 		DAEF4C1406EE16D39614FCE9 /* SecureSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4AFDF948CF777AA6900DBAD0 /* SecureSession.swift */; };
+		DB059CA68B9F3AB57E11C7CC /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F2C2DF244DFE4D5A29C6BEF3 /* Assets.xcassets */; };
 		DD2B39D5AE2E5520F167D98B /* ClientConnectorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC767FAE6D37025AB0D57ECA /* ClientConnectorTests.swift */; };
 		DFC4AC352AF5CE0442A03271 /* module.modulemap in CopyFiles */ = {isa = PBXBuildFile; fileRef = 1E7504549BAB86627808A363 /* module.modulemap */; };
 		E2035AC0DF7F35AE74F52219 /* TouchpadClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43274E132733B8C56C4B6AEF /* TouchpadClient.swift */; };
@@ -230,15 +232,13 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		A09A09000000000000000002 /* KeyRingRotationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyRingRotationTests.swift; sourceTree = "<group>"; };
-		A108A108A108A108A108A101 /* LifecycleFailSafeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LifecycleFailSafeTests.swift; sourceTree = "<group>"; };
-		A108A108A108A108A108A103 /* TouchpadSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchpadSession.swift; sourceTree = "<group>"; };
 		0283A0BD03569238A905DF80 /* ShabbyProtocol.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = ShabbyProtocol.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		13CAB542871CE6B2C964F135 /* SecuritySessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecuritySessionTests.swift; sourceTree = "<group>"; };
 		19D78517BD0E288D66AE1299 /* libCTLSCoreIOS.a */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = archive.ar; path = libCTLSCoreIOS.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		1E6346F86CA83897CC20C4FA /* SessionChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionChannel.swift; sourceTree = "<group>"; };
 		1E7504549BAB86627808A363 /* module.modulemap */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.module-map"; path = module.modulemap; sourceTree = "<group>"; };
 		1F3C6FF607235D59298A680F /* WireProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WireProtocol.swift; sourceTree = "<group>"; };
+		206573CCEAF319E49718F018 /* LifecycleFailSafeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LifecycleFailSafeTests.swift; sourceTree = "<group>"; };
 		281E4D07C91F24032AADC2C0 /* GestureConfigurationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GestureConfigurationTests.swift; sourceTree = "<group>"; };
 		29538EE6513FC5AA377004A6 /* PointerMotionAccumulator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PointerMotionAccumulator.swift; sourceTree = "<group>"; };
 		34614F40081F1B77D1533FE2 /* CredentialFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialFiles.swift; sourceTree = "<group>"; };
@@ -259,6 +259,7 @@
 		5F471348B7DEF24C4F6F5B06 /* CTLSCore.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CTLSCore.h; sourceTree = "<group>"; };
 		5F9A25D9948D6A0E79356BB7 /* PalmAndOwnershipTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PalmAndOwnershipTests.swift; sourceTree = "<group>"; };
 		670D24DCD3B7684093C750FC /* TouchTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchTypes.swift; sourceTree = "<group>"; };
+		68582AA98625BBA0BD132250 /* KeyRingRotationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyRingRotationTests.swift; sourceTree = "<group>"; };
 		6B958E2780E5756195E45483 /* GestureConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GestureConfiguration.swift; sourceTree = "<group>"; };
 		6E0A2A31DEA5B04E04975E60 /* SessionError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionError.swift; sourceTree = "<group>"; };
 		74B3495D56BD7E8EA2ACE77E /* PointerMotionAccumulatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PointerMotionAccumulatorTests.swift; sourceTree = "<group>"; };
@@ -272,10 +273,13 @@
 		AF5F4AD87A717B832A10E908 /* DiscoveryAndCredentialTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiscoveryAndCredentialTests.swift; sourceTree = "<group>"; };
 		B32F3A3A475AB23F18DCFC41 /* ShabbyProtocolTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ShabbyProtocolTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B62B54659B8E2A6C74E296F1 /* ReceiverInjectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReceiverInjectionTests.swift; sourceTree = "<group>"; };
+		B9C045A66D25EFA4CDB84E4C /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BC767FAE6D37025AB0D57ECA /* ClientConnectorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientConnectorTests.swift; sourceTree = "<group>"; };
 		D2AB0B315825DDB1F32A1FBA /* Credentials.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Credentials.swift; sourceTree = "<group>"; };
 		E9441082A912E30B5A88D0D0 /* PointerProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PointerProtocolTests.swift; sourceTree = "<group>"; };
+		ECAD5668FFEA83A13EE27669 /* TouchpadSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchpadSession.swift; sourceTree = "<group>"; };
 		EE23C162060B093C8D3FEC04 /* libCTLSCoreMac.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libCTLSCoreMac.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		F2C2DF244DFE4D5A29C6BEF3 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F985109E5B178A36201F1EFF /* TLSConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TLSConnection.swift; sourceTree = "<group>"; };
 		FEC207DEE03AF0828BC81223 /* ShabbyProtocolIOS.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = ShabbyProtocolIOS.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -335,6 +339,7 @@
 		02CA65779E0FA1262E2E2467 /* ShabbyTouchpad */ = {
 			isa = PBXGroup;
 			children = (
+				B9C045A66D25EFA4CDB84E4C /* Assets.xcassets */,
 				7B995B5CFD460B7649960ADC /* Generated */,
 				5E24AC0D284C959E7FEE0AF9 /* ShabbyTouchpadApp.swift */,
 			);
@@ -353,6 +358,7 @@
 		11C402A860B064FF20004438 /* ShabbyTouchpadMac */ = {
 			isa = PBXGroup;
 			children = (
+				F2C2DF244DFE4D5A29C6BEF3 /* Assets.xcassets */,
 				47D93AB0A5EC3B3FC402D319 /* ShabbyTouchpadMacApp.swift */,
 			);
 			path = ShabbyTouchpadMac;
@@ -415,12 +421,12 @@
 		70FA22A9D446DFE03ED447CD /* ShabbyProtocolTests */ = {
 			isa = PBXGroup;
 			children = (
-				A09A09000000000000000002 /* KeyRingRotationTests.swift */,
 				BC767FAE6D37025AB0D57ECA /* ClientConnectorTests.swift */,
 				AF5F4AD87A717B832A10E908 /* DiscoveryAndCredentialTests.swift */,
 				281E4D07C91F24032AADC2C0 /* GestureConfigurationTests.swift */,
 				944C9E30F642C61B7CE9C436 /* GestureEngineTests.swift */,
-				A108A108A108A108A108A101 /* LifecycleFailSafeTests.swift */,
+				68582AA98625BBA0BD132250 /* KeyRingRotationTests.swift */,
+				206573CCEAF319E49718F018 /* LifecycleFailSafeTests.swift */,
 				AA31EA2F1030817649A822DC /* MacPointerInjectionSmokeTests.swift */,
 				5F9A25D9948D6A0E79356BB7 /* PalmAndOwnershipTests.swift */,
 				74B3495D56BD7E8EA2ACE77E /* PointerMotionAccumulatorTests.swift */,
@@ -459,7 +465,7 @@
 				6E0A2A31DEA5B04E04975E60 /* SessionError.swift */,
 				F985109E5B178A36201F1EFF /* TLSConnection.swift */,
 				43274E132733B8C56C4B6AEF /* TouchpadClient.swift */,
-				A108A108A108A108A108A103 /* TouchpadSession.swift */,
+				ECAD5668FFEA83A13EE27669 /* TouchpadSession.swift */,
 				1F3C6FF607235D59298A680F /* WireProtocol.swift */,
 			);
 			path = ShabbyProtocol;
@@ -596,6 +602,7 @@
 			buildConfigurationList = 299FFB198BF7521BB5B3E1A3 /* Build configuration list for PBXNativeTarget "ShabbyTouchpadMac" */;
 			buildPhases = (
 				DA9326EEB4E33A1B12789320 /* Sources */,
+				21DB5AC8A8489670E1B5017B /* Resources */,
 				FA149F7CAAA7E3C2CFF970E9 /* Frameworks */,
 				1E960CF0173B372990CAB43B /* Embed Frameworks */,
 			);
@@ -686,7 +693,8 @@
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					84AF82FDE027F265BFBF14F1 = {
-						ProvisioningStyle = Manual;
+						DevelopmentTeam = YOUR_TEAM_ID;
+						ProvisioningStyle = Automatic;
 					};
 					A168E76129C263224FD2B7BB = {
 						DevelopmentTeam = YOUR_TEAM_ID;
@@ -722,10 +730,19 @@
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		21DB5AC8A8489670E1B5017B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DB059CA68B9F3AB57E11C7CC /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		227D940948AD61A486E72EA5 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				7A12BA3E5A0DCC6CF508CCFE /* Assets.xcassets in Resources */,
 				1EE3CBA814E13445DF1DCA19 /* Generated in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -757,7 +774,7 @@
 				18180C6AE1E3166BC5F5412A /* SessionError.swift in Sources */,
 				C54B88AD847A3C8E283BDB2F /* TLSConnection.swift in Sources */,
 				28F28283F1D9D4C8F6300530 /* TouchpadClient.swift in Sources */,
-				A108A108A108A108A108A104 /* TouchpadSession.swift in Sources */,
+				B42DD5139C19E026DF53F7EB /* TouchpadSession.swift in Sources */,
 				2E3339BA94158032BC453974 /* WireProtocol.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -774,12 +791,12 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A09A09000000000000000001 /* KeyRingRotationTests.swift in Sources */,
 				DD2B39D5AE2E5520F167D98B /* ClientConnectorTests.swift in Sources */,
 				32A14945BE495C7A48A95417 /* DiscoveryAndCredentialTests.swift in Sources */,
 				8DA9C023E49DCE49103C53DA /* GestureConfigurationTests.swift in Sources */,
 				A2EE8A0350A27297D8045F6C /* GestureEngineTests.swift in Sources */,
-				A108A108A108A108A108A102 /* LifecycleFailSafeTests.swift in Sources */,
+				078E229B51517EAC921E5F80 /* KeyRingRotationTests.swift in Sources */,
+				AF16077D848F5F01E6FC1550 /* LifecycleFailSafeTests.swift in Sources */,
 				FF106B3FF4939487308BB2DE /* MacPointerInjectionSmokeTests.swift in Sources */,
 				93C9F3CA2B1659E081C0B0F5 /* PalmAndOwnershipTests.swift in Sources */,
 				8B7D5AEEFAA64188E0B8CAF7 /* PointerMotionAccumulatorTests.swift in Sources */,
@@ -818,7 +835,7 @@
 				A68D7DDD2429F1A3AFCF014D /* SessionError.swift in Sources */,
 				D54507159DF35EB782C1EC0B /* TLSConnection.swift in Sources */,
 				E2035AC0DF7F35AE74F52219 /* TouchpadClient.swift in Sources */,
-				A108A108A108A108A108A105 /* TouchpadSession.swift in Sources */,
+				945FAECD2F370A8805DBC5CF /* TouchpadSession.swift in Sources */,
 				5956D94BCC47E67EEBA3A376 /* WireProtocol.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
