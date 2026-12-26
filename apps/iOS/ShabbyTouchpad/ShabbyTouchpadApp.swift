@@ -63,6 +63,7 @@ final class ClientController: ObservableObject {
     }
 
     func handleScenePhase(_ phase: ScenePhase) {
+        UIApplication.shared.isIdleTimerDisabled = phase == .active
         switch phase {
         case .active:
             session.handle(.foreground)
@@ -75,6 +76,7 @@ final class ClientController: ObservableObject {
     }
 
     func handleWillTerminate() {
+        UIApplication.shared.isIdleTimerDisabled = false
         session.handle(.termination)
         publishCurrentState()
     }
