@@ -104,6 +104,9 @@ enum RecordedPointerInjection: Equatable, Sendable {
     case move(PointerPixelDelta)
     case leftButtonDown(PointerClickCount)
     case leftButtonUp(PointerClickCount)
+    case rightButtonDown
+    case rightButtonUp
+    case scroll(ScrollPixelDelta)
 }
 
 final class RecordingPointerInjector: PointerInjecting {
@@ -211,6 +214,21 @@ final class RecordingPointerInjector: PointerInjecting {
 
     func injectLeftButtonUp(_ count: PointerClickCount) throws {
         try record(.leftButtonUp(count))
+    }
+
+    func injectRightButtonDown() throws {
+        try record(.rightButtonDown)
+    }
+
+    func injectRightButtonUp() throws {
+        try record(.rightButtonUp)
+    }
+
+    func injectScroll(_ delta: ScrollPixelDelta) throws {
+        guard !delta.isZero else {
+            return
+        }
+        try record(.scroll(delta))
     }
 
     private func record(_ command: RecordedPointerInjection) throws {

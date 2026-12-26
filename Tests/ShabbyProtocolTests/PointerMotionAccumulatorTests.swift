@@ -46,4 +46,30 @@ final class PointerMotionAccumulatorTests: XCTestCase {
         accumulator.reset()
         XCTAssertEqual(accumulator.consume(PointerDelta(dx: 0.4, dy: -0.4)), .zero)
     }
+
+    func testScrollAccumulatorPreservesTwoAxisFractionsWithoutReversingSignsOrCrossingAxes() {
+        var accumulator = ScrollMotionAccumulator()
+        var emittedX = 0
+        var emittedY = 0
+        let inputs = [
+            ScrollDelta(dx: 0.25, dy: -0.25),
+            ScrollDelta(dx: 0.25, dy: -0.75),
+            ScrollDelta(dx: 0.25, dy: 0.25),
+            ScrollDelta(dx: 0, dy: -1.25)
+        ]
+        for delta in inputs {
+            let pixel = accumulator.consume(delta)
+            XCTAssertGreaterThanOrEqual(pixel.dx, 0)
+            XCTAssertLessThanOrEqual(pixel.dy, 0)
+            emittedX += pixel.dx
+            emittedY += pixel.dy
+        }
+        XCTAssertEqual(emittedX, 1)
+        XCTAssertEqual(emittedY, -2)
+        accumulator.reset()
+        XCTAssertEqual(accumulator.consume(ScrollDelta(dx: .nan, dy: .infinity)), .zero)
+        XCTAssertEqual(accumulator.consume(ScrollDelta(dx: 0.4, dy: -0.4)), .zero)
+        XCTAssertEqual(accumulator.consume(ScrollDelta(dx: -0.5, dy: 0.5)), .zero)
+        XCTAssertEqual(accumulator.consume(ScrollDelta(dx: -0.5, dy: 0.5)), ScrollPixelDelta(dx: -1, dy: 1))
+    }
 }

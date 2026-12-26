@@ -24,6 +24,8 @@ public enum SessionEvent: Equatable, Sendable {
     case heartbeatAcknowledged(UInt64)
     case pointerMoved(PointerDelta)
     case leftClick(PointerClickCount)
+    case rightClick
+    case scroll(ScrollDelta)
 }
 
 public struct SessionOutput: Sendable {
@@ -212,6 +214,27 @@ public final class SecureSession {
         return output
     }
 
+    public func sendRightClick() -> SessionOutput {
+        var output = SessionOutput()
+        guard role == .client, case .connected = state else {
+            return output
+        }
+        transmit(.rightClick, payload: Data(), output: &output)
+        appendOutbound(to: &output)
+        return output
+    }
+
+    public func sendScroll(_ delta: ScrollDelta) -> SessionOutput {
+        var output = SessionOutput()
+        guard role == .client, case .connected = state,
+              let payload = ScrollPayload.encode(delta) else {
+            return output
+        }
+        transmit(.scroll, payload: payload, output: &output)
+        appendOutbound(to: &output)
+        return output
+    }
+
     private var isTerminal: Bool {
         switch state {
         case .failed, .closed:
@@ -364,6 +387,20 @@ public final class SecureSession {
                 }
                 let count = try PointerClickPayload.decode(envelope.payload)
                 output.events.append(.leftClick(count))
+            case WireMessageType.rightClick.rawValue:
+                guard role == .server else {
+                    throw SessionError.unexpectedMessage
+                }
+                guard envelope.payload.isEmpty else {
+                    throw SessionError.malformedFrame
+                }
+                output.events.append(.rightClick)
+            case WireMessageType.scroll.rawValue:
+                guard role == .server else {
+                    throw SessionError.unexpectedMessage
+                }
+                let delta = try ScrollPayload.decode(envelope.payload)
+                output.events.append(.scroll(delta))
             default:
                 throw SessionError.unexpectedMessage
             }

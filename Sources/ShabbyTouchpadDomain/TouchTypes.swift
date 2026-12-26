@@ -63,10 +63,44 @@ public enum PointerClickCount: UInt8, Equatable, Sendable {
 public enum TouchpadEffect: Equatable, Sendable {
     case pointerMoved(PointerDelta)
     case leftClick(PointerClickCount)
+    case rightClick
+    case scroll(ScrollDelta)
+}
+
+public struct ScrollDelta: Equatable, Sendable {
+    public static let zero = ScrollDelta(dx: 0, dy: 0)
+
+    public var dx: Double
+    public var dy: Double
+
+    public init(dx: Double, dy: Double) {
+        self.dx = dx
+        self.dy = dy
+    }
+
+    public var isFinite: Bool {
+        dx.isFinite && dy.isFinite
+    }
 }
 
 public struct PointerPixelDelta: Equatable, Sendable {
     public static let zero = PointerPixelDelta(dx: 0, dy: 0)
+
+    public let dx: Int
+    public let dy: Int
+
+    public init(dx: Int, dy: Int) {
+        self.dx = dx
+        self.dy = dy
+    }
+
+    public var isZero: Bool {
+        dx == 0 && dy == 0
+    }
+}
+
+public struct ScrollPixelDelta: Equatable, Sendable {
+    public static let zero = ScrollPixelDelta(dx: 0, dy: 0)
 
     public let dx: Int
     public let dy: Int

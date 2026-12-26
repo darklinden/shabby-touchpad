@@ -105,6 +105,28 @@ public final class TouchpadClient {
         }
     }
 
+    public func rightClick() {
+        queue.async { [weak self] in
+            guard let self, self.running,
+                  let current = self.active,
+                  current.session.isConnected else {
+                return
+            }
+            current.channel.sendRightClick()
+        }
+    }
+
+    public func scroll(by delta: ScrollDelta) {
+        queue.async { [weak self] in
+            guard let self, self.running,
+                  let current = self.active,
+                  current.session.isConnected else {
+                return
+            }
+            current.channel.sendScroll(delta)
+        }
+    }
+
     private func startLocked() {
         guard !running else { return }
         running = true

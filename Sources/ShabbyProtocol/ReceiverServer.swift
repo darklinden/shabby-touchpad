@@ -42,6 +42,11 @@ public struct ReceiverStatus: Equatable, Sendable {
 }
 
 public final class ReceiverServer {
+    private enum HeldButton {
+        case left(PointerClickCount)
+        case right
+    }
+
     public var onStatusChange: ((ReceiverStatus) -> Void)?
     public var onLog: ((String) -> Void)?
     public private(set) var status = ReceiverStatus()
@@ -55,7 +60,8 @@ public final class ReceiverServer {
     private var activeChannel: SessionChannel?
     private var availabilityTimer: DispatchSourceTimer?
     private var pointerAccumulator = PointerMotionAccumulator()
-    private var heldLeftClickCount: PointerClickCount?
+    private var scrollAccumulator = ScrollMotionAccumulator()
+    private var heldButton: HeldButton?
     private var observedInjectionAvailability: PointerInjectionAvailability
     private var injectionRejection: PointerInjectionFailure?
     private var running = false
@@ -103,6 +109,7 @@ public final class ReceiverServer {
         observedInjectionAvailability = availability
         injectionRejection = nil
         pointerAccumulator.reset()
+        scrollAccumulator.reset()
         running = true
         publish(ReceiverStatus(phase: .starting, injectionAvailability: availability))
         log("starting receiver \(serviceName), protocol \(TouchpadProtocol.version), key id \(credential.keyID)")
@@ -115,6 +122,7 @@ public final class ReceiverServer {
         running = false
         stopAvailabilityTimerLocked()
         pointerAccumulator.reset()
+        scrollAccumulator.reset()
         injectionRejection = nil
         listener?.stateUpdateHandler = nil
         listener?.newConnectionHandler = nil
@@ -273,6 +281,7 @@ public final class ReceiverServer {
         case .stateChanged(.connected(let info)):
             injectionRejection = nil
             pointerAccumulator.reset()
+            scrollAccumulator.reset()
             let availability = pointerInjector.availability
             observedInjectionAvailability = availability
             var next = status
@@ -301,8 +310,13 @@ public final class ReceiverServer {
             injectPointerMove(delta, from: channel)
         case .leftClick(let count):
             injectLeftClick(count, from: channel)
+        case .rightClick:
+            injectRightClick(from: channel)
+        case .scroll(let delta):
+            injectScroll(delta, from: channel)
         case .stateChanged(.failed(let error)):
             pointerAccumulator.reset()
+            scrollAccumulator.reset()
             injectionRejection = nil
             let availability = pointerInjector.availability
             observedInjectionAvailability = availability
@@ -320,6 +334,7 @@ public final class ReceiverServer {
 
     private func injectPointerMove(_ delta: PointerDelta, from channel: SessionChannel) {
         guard prepareInjection(from: channel) else { return }
+        scrollAccumulator.reset()
         let pixels = pointerAccumulator.consume(delta)
         guard !pixels.isZero else { return }
         do {
@@ -334,16 +349,17 @@ public final class ReceiverServer {
 
     private func injectLeftClick(_ count: PointerClickCount, from channel: SessionChannel) {
         pointerAccumulator.reset()
+        scrollAccumulator.reset()
         guard prepareInjection(from: channel) else { return }
         do {
             try pointerInjector.injectLeftButtonDown(count)
-            heldLeftClickCount = count
+            heldButton = .left(count)
             try pointerInjector.injectLeftButtonUp(count)
-            heldLeftClickCount = nil
+            heldButton = nil
         } catch {
             let failure = error as? PointerInjectionFailure ?? .unavailable(String(describing: error))
-            if heldLeftClickCount != nil {
-                if releaseHeldLeftButtonLocked() {
+            if heldButton != nil {
+                if releaseHeldButtonLocked() {
                     injectionRejection = nil
                     return
                 }
@@ -353,13 +369,55 @@ public final class ReceiverServer {
         }
     }
 
-    private func releaseHeldLeftButtonLocked() -> Bool {
-        guard let count = heldLeftClickCount else {
+    private func injectRightClick(from channel: SessionChannel) {
+        pointerAccumulator.reset()
+        scrollAccumulator.reset()
+        guard prepareInjection(from: channel) else { return }
+        do {
+            try pointerInjector.injectRightButtonDown()
+            heldButton = .right
+            try pointerInjector.injectRightButtonUp()
+            heldButton = nil
+        } catch {
+            let failure = error as? PointerInjectionFailure ?? .unavailable(String(describing: error))
+            if heldButton != nil {
+                if releaseHeldButtonLocked() {
+                    injectionRejection = nil
+                    return
+                }
+            }
+            injectionRejection = failure
+            reportInjectionUnavailable(failure)
+        }
+    }
+
+    private func injectScroll(_ delta: ScrollDelta, from channel: SessionChannel) {
+        guard prepareInjection(from: channel) else { return }
+        pointerAccumulator.reset()
+        let pixels = scrollAccumulator.consume(delta)
+        guard !pixels.isZero else { return }
+        do {
+            try pointerInjector.injectScroll(pixels)
+        } catch {
+            scrollAccumulator.reset()
+            let failure = error as? PointerInjectionFailure ?? .unavailable(String(describing: error))
+            injectionRejection = failure
+            reportInjectionUnavailable(failure)
+        }
+    }
+
+    private func releaseHeldButtonLocked() -> Bool {
+        guard let heldButton else {
             return true
         }
         do {
-            try pointerInjector.injectLeftButtonUp(count)
-            heldLeftClickCount = nil
+            switch heldButton {
+            case .left(let count):
+                try pointerInjector.injectLeftButtonUp(count)
+            case .right:
+                try pointerInjector.injectRightButtonUp()
+            }
+            self.heldButton = nil
             return true
         } catch {
             injectionRejection = error as? PointerInjectionFailure ?? .unavailable(String(describing: error))
@@ -368,10 +426,10 @@ public final class ReceiverServer {
     }
 
     private func attemptReleaseBeforeStoppingLocked() {
-        guard heldLeftClickCount != nil, pointerInjector.availability == .available else {
+        guard heldButton != nil, pointerInjector.availability == .available else {
             return
         }
-        if releaseHeldLeftButtonLocked() {
+        if releaseHeldButtonLocked() {
             injectionRejection = nil
         }
     }
@@ -385,11 +443,11 @@ public final class ReceiverServer {
             observedInjectionAvailability = availability
             injectionRejection = nil
         }
-        if heldLeftClickCount != nil, availability == .available {
-            if releaseHeldLeftButtonLocked() {
+        if heldButton != nil, availability == .available {
+            if releaseHeldButtonLocked() {
                 injectionRejection = nil
             } else {
-                reportInjectionUnavailable(injectionRejection ?? .unavailable("left button release failed"))
+                reportInjectionUnavailable(injectionRejection ?? .unavailable("held button release failed"))
                 return false
             }
         }
@@ -423,8 +481,8 @@ public final class ReceiverServer {
             observedInjectionAvailability = actual
             injectionRejection = nil
         }
-        if heldLeftClickCount != nil, actual == .available {
-            if releaseHeldLeftButtonLocked() {
+        if heldButton != nil, actual == .available {
+            if releaseHeldButtonLocked() {
                 injectionRejection = nil
             }
         }
@@ -462,6 +520,7 @@ public final class ReceiverServer {
         guard running, let channel, activeChannel === channel else { return }
         guard status.connectedClient != nil || status.phase == .connected else { return }
         pointerAccumulator.reset()
+        scrollAccumulator.reset()
         injectionRejection = nil
         let availability = pointerInjector.availability
         observedInjectionAvailability = availability
@@ -478,6 +537,7 @@ public final class ReceiverServer {
         running = false
         stopAvailabilityTimerLocked()
         pointerAccumulator.reset()
+        scrollAccumulator.reset()
         injectionRejection = nil
         listener?.stateUpdateHandler = nil
         listener?.newConnectionHandler = nil

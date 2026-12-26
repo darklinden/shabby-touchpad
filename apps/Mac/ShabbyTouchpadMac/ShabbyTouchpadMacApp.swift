@@ -83,7 +83,7 @@ final class ReceiverController: ObservableObject {
             }
             return "服务正在广播，等待持有匹配密钥的客户端。"
         case .connected:
-            return "安全通道已建立，正在注入单指移动与点击。"
+            return "安全通道已建立，正在注入指针移动、点击与滚动。"
         case .injectionUnavailable(let failure):
             return Self.injectionDetail(failure, waiting: false)
         case .stopped:

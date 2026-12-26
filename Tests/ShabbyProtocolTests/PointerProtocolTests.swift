@@ -237,6 +237,106 @@ final class PointerProtocolTests: XCTestCase {
         })
     }
 
+    func testRightClickAndTwoAxisScrollTravelThroughAuthenticatedSessionWithoutChangingSigns() throws {
+        let harness = try SessionHarness()
+        harness.start()
+        harness.settle(at: 0.05)
+        let baseline = harness.events.count
+        let scroll = ScrollDelta(dx: -12.5, dy: 7.25)
+
+        let right = harness.client.sendRightClick()
+        XCTAssertFalse(right.ciphertext.isEmpty)
+        XCTAssertEqual(right.events, [])
+        harness.accept(right, from: .clientToServer)
+        harness.settle(at: 0.08)
+        let sentScroll = harness.client.sendScroll(scroll)
+        XCTAssertFalse(sentScroll.ciphertext.isEmpty)
+        XCTAssertEqual(sentScroll.events, [])
+        harness.accept(sentScroll, from: .clientToServer)
+        harness.settle(at: 0.11)
+
+        let delivered = harness.events.dropFirst(baseline).compactMap { entry -> SessionEvent? in
+            guard entry.0 == .serverToClient else { return nil }
+            switch entry.1 {
+            case .rightClick, .scroll:
+                return entry.1
+            default:
+                return nil
+            }
+        }
+        XCTAssertEqual(delivered, [.rightClick, .scroll(scroll)])
+        XCTAssertTrue(harness.client.isConnected)
+        XCTAssertTrue(harness.server.isConnected)
+    }
+
+    func testRightClickAndScrollAreOnlySentByConnectedClientRole() throws {
+        let harness = try SessionHarness()
+        let beforeConnectRight = harness.client.sendRightClick()
+        let beforeConnectScroll = harness.client.sendScroll(ScrollDelta(dx: 1, dy: -2))
+        XCTAssertTrue(beforeConnectRight.ciphertext.isEmpty)
+        XCTAssertTrue(beforeConnectScroll.ciphertext.isEmpty)
+        XCTAssertTrue(beforeConnectRight.events.isEmpty)
+        XCTAssertTrue(beforeConnectScroll.events.isEmpty)
+
+        harness.start()
+        harness.settle(at: 0.05)
+        let baseline = harness.events.count
+        let fromServer = harness.server.sendRightClick()
+        let serverScroll = harness.server.sendScroll(ScrollDelta(dx: 3, dy: 4))
+        XCTAssertTrue(fromServer.ciphertext.isEmpty)
+        XCTAssertTrue(serverScroll.ciphertext.isEmpty)
+        harness.settle(at: 0.1)
+        XCTAssertEqual(harness.events.count, baseline)
+
+        _ = harness.client.close()
+        let afterClose = harness.client.sendRightClick()
+        let scrollAfterClose = harness.client.sendScroll(ScrollDelta(dx: 5, dy: 6))
+        XCTAssertTrue(afterClose.ciphertext.isEmpty)
+        XCTAssertTrue(scrollAfterClose.ciphertext.isEmpty)
+        XCTAssertTrue(afterClose.events.isEmpty)
+        XCTAssertTrue(scrollAfterClose.events.isEmpty)
+    }
+
+    func testInvalidScrollDeltasNeverReachTheWire() throws {
+        let harness = try SessionHarness()
+        harness.start()
+        harness.settle(at: 0.05)
+        let baseline = harness.events.count
+        let invalid = [
+            ScrollDelta(dx: .nan, dy: 0),
+            ScrollDelta(dx: 0, dy: .infinity),
+            ScrollDelta(dx: 1_000_001, dy: 0),
+            ScrollDelta(dx: 0, dy: -1_000_001)
+        ]
+        for delta in invalid {
+            let output = harness.client.sendScroll(delta)
+            XCTAssertTrue(output.ciphertext.isEmpty)
+            XCTAssertTrue(output.events.isEmpty)
+        }
+        harness.settle(at: 0.1)
+        XCTAssertEqual(harness.events.count, baseline)
+        XCTAssertTrue(harness.server.isConnected)
+    }
+
+    func testScrollPayloadsRequireFiniteBoundedTwoAxisValues() throws {
+        let delta = ScrollDelta(dx: -18.75, dy: 42.5)
+        let payload = try XCTUnwrap(ScrollPayload.encode(delta))
+        XCTAssertEqual(try ScrollPayload.decode(payload), delta)
+        for invalid in [Data(), payload.dropLast(), Data(repeating: 0, count: 24)] {
+            XCTAssertThrowsError(try ScrollPayload.decode(Data(invalid))) { error in
+                XCTAssertEqual(error as? SessionError, .malformedFrame)
+            }
+        }
+        var nanPayload = Data()
+        nanPayload.appendBigEndian(Double.nan.bitPattern)
+        nanPayload.appendBigEndian(Double(1).bitPattern)
+        XCTAssertThrowsError(try ScrollPayload.decode(nanPayload)) { error in
+            XCTAssertEqual(error as? SessionError, .malformedFrame)
+        }
+        XCTAssertNil(ScrollPayload.encode(ScrollDelta(dx: .infinity, dy: 0)))
+        XCTAssertNil(ScrollPayload.encode(ScrollDelta(dx: 0, dy: 1_000_001)))
+    }
+
     private func connectedInfo(_ session: SecureSession) -> SessionInfo? {
         if case .connected(let info) = session.state {
             return info

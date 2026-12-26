@@ -1,3 +1,4 @@
+import Foundation
 import ShabbyTouchpadDomain
 import XCTest
 
@@ -322,7 +323,7 @@ final class GestureEngineTests: XCTestCase {
                     timestamp: 0.6
                 )
             ),
-            []
+            [.scroll(ScrollDelta(dx: 32, dy: 0))]
         )
         _ = engine.handle(
             TouchSample(
@@ -886,7 +887,7 @@ final class GestureEngineTests: XCTestCase {
         )
     }
 
-    func testCancelledTapAndCompetingTouchNeverClickOrExtendDoubleClickSequence() throws {
+    func testCompetingSecondTouchBecomesRightClickWithoutExtendingLeftDoubleClickSequence() throws {
         let engine = GestureEngine(configuration: try clickConfiguration())
         let first = TouchIdentifier(rawValue: 1)
         let second = TouchIdentifier(rawValue: 2)
@@ -931,7 +932,7 @@ final class GestureEngineTests: XCTestCase {
                     timestamp: 0.16
                 )
             ),
-            []
+            [.rightClick]
         )
         XCTAssertEqual(
             engine.handle(TouchSample(identifier: fourth, phase: .began, location: origin, timestamp: 0.2)),
@@ -978,6 +979,639 @@ final class GestureEngineTests: XCTestCase {
         )
     }
 
+    func testSynchronizedTwoFingerTapEmitsOnlyOneRightClickAndDoesNotSeedDoubleClick() throws {
+        let engine = GestureEngine(configuration: try clickConfiguration())
+        let first = TouchIdentifier(rawValue: 1)
+        let second = TouchIdentifier(rawValue: 2)
+        let next = TouchIdentifier(rawValue: 3)
+        let firstOrigin = TouchPoint(x: 120, y: 160)
+        let secondOrigin = TouchPoint(x: 180, y: 170)
+
+        XCTAssertEqual(
+            engine.handle(TouchSample(identifier: first, phase: .began, location: firstOrigin, timestamp: 5)),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(
+                TouchSample(identifier: second, phase: .began, location: secondOrigin, timestamp: 5.02)
+            ),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(
+                TouchSample(
+                    identifier: first,
+                    phase: .moved,
+                    location: TouchPoint(x: firstOrigin.x + 2, y: firstOrigin.y - 1),
+                    timestamp: 5.05
+                )
+            ),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(
+                TouchSample(
+                    identifier: second,
+                    phase: .moved,
+                    location: TouchPoint(x: secondOrigin.x - 1, y: secondOrigin.y + 2),
+                    timestamp: 5.06
+                )
+            ),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(
+                TouchSample(
+                    identifier: first,
+                    phase: .ended,
+                    location: TouchPoint(x: firstOrigin.x + 2, y: firstOrigin.y - 1),
+                    timestamp: 5.1
+                )
+            ),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(
+                TouchSample(
+                    identifier: second,
+                    phase: .ended,
+                    location: TouchPoint(x: secondOrigin.x - 1, y: secondOrigin.y + 2),
+                    timestamp: 5.12
+                )
+            ),
+            [.rightClick]
+        )
+        XCTAssertEqual(
+            engine.handle(
+                TouchSample(identifier: next, phase: .began, location: firstOrigin, timestamp: 5.2)
+            ),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(
+                TouchSample(identifier: next, phase: .ended, location: firstOrigin, timestamp: 5.25)
+            ),
+            [.leftClick(.single)]
+        )
+    }
+
+    func testSecondFingerAfterEstablishedPointerMovementNeverBecomesRightClick() throws {
+        let engine = GestureEngine(configuration: try clickConfiguration())
+        let first = TouchIdentifier(rawValue: 1)
+        let second = TouchIdentifier(rawValue: 2)
+        let next = TouchIdentifier(rawValue: 3)
+        let firstOrigin = TouchPoint(x: 100, y: 100)
+        let secondOrigin = TouchPoint(x: 180, y: 100)
+
+        _ = engine.handle(
+            TouchSample(identifier: first, phase: .began, location: firstOrigin, timestamp: 1)
+        )
+        XCTAssertEqual(
+            engine.handle(
+                TouchSample(
+                    identifier: first,
+                    phase: .moved,
+                    location: TouchPoint(x: 125, y: 100),
+                    timestamp: 1.03
+                )
+            ),
+            [.pointerMoved(PointerDelta(dx: 25, dy: 0))]
+        )
+        XCTAssertEqual(
+            engine.handle(
+                TouchSample(
+                    identifier: first,
+                    phase: .moved,
+                    location: TouchPoint(x: 102, y: 100),
+                    timestamp: 1.035
+                )
+            ),
+            [.pointerMoved(PointerDelta(dx: -23, dy: 0))]
+        )
+        XCTAssertEqual(
+            engine.handle(
+                TouchSample(identifier: second, phase: .began, location: secondOrigin, timestamp: 1.04)
+            ),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(
+                TouchSample(identifier: first, phase: .ended, location: TouchPoint(x: 102, y: 100), timestamp: 1.08)
+            ),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(
+                TouchSample(identifier: second, phase: .ended, location: secondOrigin, timestamp: 1.1)
+            ),
+            []
+        )
+        XCTAssertFalse(engine.isInertiaActive)
+        XCTAssertEqual(
+            engine.handle(TouchSample(identifier: next, phase: .began, location: firstOrigin, timestamp: 1.2)),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(
+                TouchSample(identifier: next, phase: .ended, location: firstOrigin, timestamp: 1.25)
+            ),
+            [.leftClick(.single)]
+        )
+    }
+
+    func testScrollAndGestureConfigurationRejectNonFiniteAndOutOfRangeValues() {
+        XCTAssertThrowsError(try ScrollConfiguration(gain: .nan)) {
+            XCTAssertEqual($0 as? GestureConfigurationError, .nonFinite)
+        }
+        XCTAssertThrowsError(try ScrollConfiguration(minimumInertiaSpeed: -.infinity)) {
+            XCTAssertEqual($0 as? GestureConfigurationError, .nonFinite)
+        }
+        XCTAssertThrowsError(try ScrollConfiguration(inertiaDecayRate: 0)) {
+            XCTAssertEqual($0 as? GestureConfigurationError, .mustBePositive)
+        }
+        XCTAssertThrowsError(try ScrollConfiguration(releaseDelay: -0.1)) {
+            XCTAssertEqual($0 as? GestureConfigurationError, .mustBePositive)
+        }
+        XCTAssertThrowsError(try ScrollConfiguration(minimumInertiaSpeed: 100, maximumSpeed: 99)) {
+            XCTAssertEqual($0 as? GestureConfigurationError, .invalidInertiaRange)
+        }
+        XCTAssertThrowsError(try GestureConfiguration(twoFingerTapSyncTolerance: .nan)) {
+            XCTAssertEqual($0 as? GestureConfigurationError, .nonFinite)
+        }
+        XCTAssertThrowsError(try GestureConfiguration(twoFingerTapSyncTolerance: 0)) {
+            XCTAssertEqual($0 as? GestureConfigurationError, .mustBePositive)
+        }
+        XCTAssertNoThrow(try ScrollConfiguration(minimumInertiaSpeed: 100, maximumSpeed: 100))
+    }
+
+    func testInvalidStoredPreferencesFallBackWithoutPersistingOutOfRangeValues() throws {
+        let suiteName = "ShabbyTouchpadTests.invalid.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = TouchpadPreferencesStore(defaults: defaults)
+        defaults.set(Double.nan, forKey: "dev.shabby.touchpad.preferences.pointerSensitivity")
+        defaults.set(false, forKey: "dev.shabby.touchpad.preferences.naturalScrolling")
+        XCTAssertEqual(
+            store.load(),
+            TouchpadPreferences(pointerSensitivity: 1, naturalScrolling: false)
+        )
+        store.save(TouchpadPreferences(pointerSensitivity: 99, naturalScrolling: true))
+        XCTAssertEqual(store.load(), .standard)
+    }
+
+    func testTwoFingerDiagonalMovementEmitsTwoAxisPixelScrollInsteadOfRightClick() throws {
+        let engine = GestureEngine(configuration: try scrollTestConfiguration(gain: 1))
+        let first = TouchIdentifier(rawValue: 1)
+        let second = TouchIdentifier(rawValue: 2)
+        let firstOrigin = TouchPoint(x: 100, y: 100)
+        let secondOrigin = TouchPoint(x: 180, y: 120)
+
+        _ = engine.handle(TouchSample(identifier: first, phase: .began, location: firstOrigin, timestamp: 1))
+        _ = engine.handle(TouchSample(identifier: second, phase: .began, location: secondOrigin, timestamp: 1.01))
+        XCTAssertEqual(
+            engine.handle(
+                TouchSample(
+                    identifier: first,
+                    phase: .moved,
+                    location: TouchPoint(x: 90, y: 96),
+                    timestamp: 1.04
+                )
+            ),
+            [.scroll(ScrollDelta(dx: -5, dy: -2))]
+        )
+        XCTAssertEqual(
+            engine.handle(
+                TouchSample(
+                    identifier: second,
+                    phase: .moved,
+                    location: TouchPoint(x: 170, y: 116),
+                    timestamp: 1.04
+                )
+            ),
+            [.scroll(ScrollDelta(dx: -5, dy: -2))]
+        )
+        XCTAssertEqual(
+            engine.handle(
+                TouchSample(
+                    identifier: first,
+                    phase: .ended,
+                    location: TouchPoint(x: 90, y: 96),
+                    timestamp: 1.4
+                )
+            ),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(
+                TouchSample(
+                    identifier: second,
+                    phase: .ended,
+                    location: TouchPoint(x: 170, y: 116),
+                    timestamp: 1.41
+                )
+            ),
+            []
+        )
+        XCTAssertEqual(engine.advance(to: 1.5), [])
+    }
+
+    func testNaturalScrollingSettingNegatesEveryLiveScrollSemanticDelta() throws {
+        let natural = GestureEngine(
+            configuration: try scrollTestConfiguration(gain: 1.5, naturalScrolling: true)
+        )
+        let reversed = GestureEngine(
+            configuration: try scrollTestConfiguration(gain: 1.5, naturalScrolling: false)
+        )
+        let first = TouchIdentifier(rawValue: 1)
+        let second = TouchIdentifier(rawValue: 2)
+        let firstOrigin = TouchPoint(x: 100, y: 100)
+        let secondOrigin = TouchPoint(x: 180, y: 120)
+        let samples = [
+            TouchSample(identifier: first, phase: .began, location: firstOrigin, timestamp: 2),
+            TouchSample(identifier: second, phase: .began, location: secondOrigin, timestamp: 2.01),
+            TouchSample(
+                identifier: first,
+                phase: .moved,
+                location: TouchPoint(x: 118, y: 93),
+                timestamp: 2.08
+            ),
+            TouchSample(
+                identifier: second,
+                phase: .moved,
+                location: TouchPoint(x: 160, y: 113),
+                timestamp: 2.08
+            ),
+            TouchSample(
+                identifier: first,
+                phase: .moved,
+                location: TouchPoint(x: 124, y: 91),
+                timestamp: 2.2
+            )
+        ]
+
+        var naturalEffects: [TouchpadEffect] = []
+        var reversedEffects: [TouchpadEffect] = []
+        for sample in samples {
+            naturalEffects += natural.handle(sample)
+            reversedEffects += reversed.handle(sample)
+        }
+
+        XCTAssertGreaterThanOrEqual(naturalEffects.count, 2)
+        XCTAssertEqual(naturalEffects.count, reversedEffects.count)
+        for (naturalEffect, reversedEffect) in zip(naturalEffects, reversedEffects) {
+            guard case .scroll(let expected) = naturalEffect,
+                  case .scroll(let actual) = reversedEffect else {
+                XCTFail("Expected only scroll effects, got \(naturalEffect) and \(reversedEffect)")
+                return
+            }
+            XCTAssertEqual(expected, ScrollDelta(dx: expected.dx, dy: expected.dy))
+            XCTAssertEqual(actual.dx, -expected.dx)
+            XCTAssertEqual(actual.dy, -expected.dy)
+            XCTAssertNotEqual(expected, .zero)
+        }
+        XCTAssertTrue(naturalEffects.contains { effect in
+            guard case .scroll(let delta) = effect else { return false }
+            return delta.dx > 0 && delta.dy < 0
+        })
+    }
+
+    func testFastTwoFingerScrollReleaseCoastsWithDecayingTwoAxisInertiaAndNeverClicks() throws {
+        let engine = GestureEngine(configuration: try scrollTestConfiguration(gain: 1))
+        let first = TouchIdentifier(rawValue: 1)
+        let second = TouchIdentifier(rawValue: 2)
+        var effects: [TouchpadEffect] = []
+
+        effects += engine.handle(
+            TouchSample(identifier: first, phase: .began, location: TouchPoint(x: 100, y: 100), timestamp: 1)
+        )
+        effects += engine.handle(
+            TouchSample(identifier: second, phase: .began, location: TouchPoint(x: 180, y: 120), timestamp: 1.01)
+        )
+        effects += engine.handle(
+            TouchSample(identifier: first, phase: .moved, location: TouchPoint(x: 130, y: 110), timestamp: 1.03)
+        )
+        effects += engine.handle(
+            TouchSample(identifier: second, phase: .moved, location: TouchPoint(x: 210, y: 130), timestamp: 1.03)
+        )
+        effects += engine.handle(
+            TouchSample(identifier: first, phase: .moved, location: TouchPoint(x: 170, y: 130), timestamp: 1.06)
+        )
+        effects += engine.handle(
+            TouchSample(identifier: second, phase: .moved, location: TouchPoint(x: 250, y: 150), timestamp: 1.06)
+        )
+        effects += engine.handle(
+            TouchSample(identifier: first, phase: .ended, location: TouchPoint(x: 170, y: 130), timestamp: 1.08)
+        )
+        effects += engine.handle(
+            TouchSample(identifier: second, phase: .ended, location: TouchPoint(x: 250, y: 150), timestamp: 1.085)
+        )
+
+        var inertia: [ScrollDelta] = []
+        for step in 1...150 {
+            let frame = engine.advance(to: 1.085 + Double(step) / 60)
+            effects += frame
+            for effect in frame {
+                guard case .scroll(let delta) = effect else { continue }
+                inertia.append(delta)
+            }
+        }
+        XCTAssertEqual(engine.advance(to: 5), [])
+
+        XCTAssertGreaterThan(inertia.count, 3)
+        let firstInertia = try XCTUnwrap(inertia.first)
+        XCTAssertGreaterThan(firstInertia.dx, 0)
+        XCTAssertGreaterThan(firstInertia.dy, 0)
+        let magnitudes = inertia.map { hypot($0.dx, $0.dy) }
+        for (earlier, later) in zip(magnitudes, magnitudes.dropFirst()) {
+            XCTAssertLessThanOrEqual(later, earlier + 0.000001)
+        }
+        let lastInertia = try XCTUnwrap(inertia.last)
+        XCTAssertLessThan(lastInertia.dx, firstInertia.dx)
+        XCTAssertLessThan(lastInertia.dy, firstInertia.dy)
+        XCTAssertTrue(inertia.allSatisfy { $0.dx >= 0 && $0.dy >= 0 })
+        XCTAssertTrue(effects.allSatisfy { effect in
+            if case .scroll = effect { return true }
+            return false
+        })
+    }
+
+    func testInertiaTravelsTheSameDistanceToRestRegardlessOfFrameCadence() throws {
+        let fine = try fastFlickBeforeRelease()
+        var fineTotal = ScrollDelta.zero
+        var timestamp = 1.085
+        for _ in 0..<240 {
+            for effect in fine.engine.advance(to: timestamp) {
+                guard case .scroll(let delta) = effect else {
+                    XCTFail("Inertia emitted a non-scroll effect")
+                    return
+                }
+                fineTotal.dx += delta.dx
+                fineTotal.dy += delta.dy
+            }
+            timestamp += 1.0 / 60
+        }
+        XCTAssertFalse(fine.engine.isInertiaActive)
+        XCTAssertGreaterThan(fineTotal.dx, 0)
+        XCTAssertGreaterThan(fineTotal.dy, 0)
+
+        let coarse = try fastFlickBeforeRelease()
+        let coarseEffects = coarse.engine.advance(to: 1.7)
+        guard case .scroll(let coarseTotal)? = coarseEffects.first, coarseEffects.count == 1 else {
+            XCTFail("Expected one final integrated inertia scroll, got \(coarseEffects)")
+            return
+        }
+        XCTAssertFalse(coarse.engine.isInertiaActive)
+        XCTAssertEqual(coarse.engine.advance(to: 2), [])
+        XCTAssertEqual(fineTotal.dx, coarseTotal.dx, accuracy: 0.000001)
+        XCTAssertEqual(fineTotal.dy, coarseTotal.dy, accuracy: 0.000001)
+    }
+
+    func testHoldingFingersStillBeforeReleaseDoesNotLaunchStaleInertia() throws {
+        let engine = GestureEngine(
+            configuration: try scrollTestConfiguration(gain: 1, velocityWindow: 0.1, releaseDelay: 0.2)
+        )
+        let touches = feedFastFlick(to: engine)
+        XCTAssertEqual(
+            engine.handle(
+                TouchSample(identifier: touches.first, phase: .ended, location: TouchPoint(x: 170, y: 130), timestamp: 1.08)
+            ),
+            []
+        )
+        XCTAssertEqual(
+            engine.handle(
+                TouchSample(identifier: touches.second, phase: .ended, location: TouchPoint(x: 250, y: 150), timestamp: 1.18)
+            ),
+            []
+        )
+        XCTAssertFalse(engine.isInertiaActive)
+        XCTAssertEqual(engine.advance(to: 1.2), [])
+    }
+
+    func testHoldingStillBeforeReleaseAttenuatesInertiaInsteadOfReusingOlderVelocity() throws {
+        func firstInertiaFrame(releaseTime: TimeInterval) throws -> ScrollDelta {
+            let engine = GestureEngine(configuration: try scrollTestConfiguration(gain: 1))
+            let touches = feedFastFlick(to: engine)
+            _ = engine.handle(
+                TouchSample(identifier: touches.first, phase: .ended, location: TouchPoint(x: 170, y: 130), timestamp: 1.08)
+            )
+            _ = engine.handle(
+                TouchSample(identifier: touches.second, phase: .ended, location: TouchPoint(x: 250, y: 150), timestamp: releaseTime)
+            )
+            XCTAssertTrue(engine.isInertiaActive)
+            guard case .scroll(let delta)? = engine.advance(to: releaseTime + 1.0 / 60).first else {
+                XCTFail("Expected attenuated inertia after a short dwell")
+                return .zero
+            }
+            return delta
+        }
+        let immediate = try firstInertiaFrame(releaseTime: 1.085)
+        let afterDwell = try firstInertiaFrame(releaseTime: 1.115)
+        XCTAssertGreaterThan(afterDwell.dx, 0)
+        XCTAssertGreaterThan(afterDwell.dy, 0)
+        XCTAssertLessThan(afterDwell.dx, immediate.dx * 0.8)
+        XCTAssertLessThan(afterDwell.dy, immediate.dy * 0.85)
+    }
+
+    func testPreferencesDefaultToCenteredSensitivityAndNaturalScrollingAndPersistAcrossStoreInstances() throws {
+        let suiteName = "dev.shabby.touchpad.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let firstLaunch = TouchpadPreferencesStore(defaults: defaults)
+
+        XCTAssertEqual(firstLaunch.load(), .standard)
+        XCTAssertEqual(TouchpadPreferences.standard.pointerSensitivity, 1)
+        XCTAssertEqual(
+            TouchpadPreferences.sensitivityRange.lowerBound + TouchpadPreferences.sensitivityRange.upperBound,
+            2
+        )
+        XCTAssertTrue(TouchpadPreferences.standard.naturalScrolling)
+
+        let changed = TouchpadPreferences(pointerSensitivity: 1.4, naturalScrolling: false)
+        firstLaunch.save(changed)
+        let nextLaunch = TouchpadPreferencesStore(defaults: defaults)
+
+        XCTAssertEqual(nextLaunch.load(), changed)
+    }
+
+    func testOpeningSettingsCancelsGestureAndResumeIgnoresStaleTouches() throws {
+        let input = TouchpadInput()
+        let first = TouchIdentifier(rawValue: 10)
+        let next = TouchIdentifier(rawValue: 20)
+        let origin = TouchPoint(x: 100, y: 250)
+
+        XCTAssertEqual(
+            input.handle(TouchSample(identifier: first, phase: .began, location: origin, timestamp: 1)),
+            []
+        )
+        let initialMove = input.handle(
+            TouchSample(
+                identifier: first,
+                phase: .moved,
+                location: TouchPoint(x: 130, y: 250),
+                timestamp: 1.1
+            )
+        )
+        guard case .pointerMoved(let baseline)? = initialMove.first else {
+            XCTFail("Expected an initial pointer move, got \(initialMove)")
+            return
+        }
+        XCTAssertGreaterThan(baseline.dx, 0)
+
+        input.pause()
+        XCTAssertTrue(input.isPaused)
+        XCTAssertEqual(
+            input.handle(
+                TouchSample(
+                    identifier: first,
+                    phase: .moved,
+                    location: TouchPoint(x: 220, y: 250),
+                    timestamp: 1.12
+                )
+            ),
+            []
+        )
+        XCTAssertEqual(
+            input.handle(
+                TouchSample(
+                    identifier: first,
+                    phase: .ended,
+                    location: TouchPoint(x: 220, y: 250),
+                    timestamp: 1.13
+                )
+            ),
+            []
+        )
+
+        input.resume(with: TouchpadPreferences(pointerSensitivity: 1.5, naturalScrolling: false))
+        XCTAssertFalse(input.isPaused)
+        XCTAssertEqual(
+            input.handle(
+                TouchSample(
+                    identifier: first,
+                    phase: .moved,
+                    location: TouchPoint(x: 250, y: 250),
+                    timestamp: 1.14
+                )
+            ),
+            []
+        )
+        XCTAssertEqual(
+            input.handle(
+                TouchSample(
+                    identifier: first,
+                    phase: .ended,
+                    location: TouchPoint(x: 250, y: 250),
+                    timestamp: 1.15
+                )
+            ),
+            []
+        )
+        XCTAssertEqual(
+            input.handle(TouchSample(identifier: next, phase: .began, location: origin, timestamp: 2)),
+            []
+        )
+        let resumedMove = input.handle(
+            TouchSample(
+                identifier: next,
+                phase: .moved,
+                location: TouchPoint(x: 130, y: 250),
+                timestamp: 2.1
+            )
+        )
+        guard case .pointerMoved(let scaled)? = resumedMove.first else {
+            XCTFail("Expected a pointer move from the fresh touch, got \(resumedMove)")
+            return
+        }
+        XCTAssertEqual(scaled.dx, baseline.dx * 1.5, accuracy: 0.000001)
+        XCTAssertEqual(scaled.dy, baseline.dy * 1.5, accuracy: 0.000001)
+    }
+
+    func testResumedNaturalScrollingPreferenceChangesDirectionAndPauseStopsInertia() throws {
+        let input = TouchpadInput()
+        let first = TouchIdentifier(rawValue: 1)
+        let second = TouchIdentifier(rawValue: 30)
+        _ = input.handle(
+            TouchSample(identifier: first, phase: .began, location: TouchPoint(x: 100, y: 100), timestamp: 1)
+        )
+        _ = input.handle(
+            TouchSample(identifier: second, phase: .began, location: TouchPoint(x: 180, y: 120), timestamp: 1.01)
+        )
+        _ = input.handle(
+            TouchSample(identifier: first, phase: .moved, location: TouchPoint(x: 130, y: 100), timestamp: 1.03)
+        )
+        let naturalEffects = input.handle(
+            TouchSample(identifier: second, phase: .moved, location: TouchPoint(x: 210, y: 120), timestamp: 1.03)
+        )
+        guard case .scroll(let naturalDelta)? = naturalEffects.last else {
+            XCTFail("Expected natural scroll, got \(naturalEffects)")
+            return
+        }
+        XCTAssertGreaterThan(naturalDelta.dx, 0)
+        _ = input.handle(
+            TouchSample(identifier: first, phase: .ended, location: TouchPoint(x: 130, y: 100), timestamp: 1.04)
+        )
+        _ = input.handle(
+            TouchSample(identifier: second, phase: .ended, location: TouchPoint(x: 210, y: 120), timestamp: 1.045)
+        )
+        XCTAssertTrue(input.isInertiaActive)
+        input.pause()
+        XCTAssertFalse(input.isInertiaActive)
+        XCTAssertEqual(input.advance(to: 1.1), [])
+
+        input.resume(with: TouchpadPreferences(pointerSensitivity: 1, naturalScrolling: false))
+        let third = TouchIdentifier(rawValue: 31)
+        let fourth = TouchIdentifier(rawValue: 32)
+        _ = input.handle(
+            TouchSample(identifier: third, phase: .began, location: TouchPoint(x: 100, y: 100), timestamp: 2)
+        )
+        _ = input.handle(
+            TouchSample(identifier: fourth, phase: .began, location: TouchPoint(x: 180, y: 120), timestamp: 2.01)
+        )
+        _ = input.handle(
+            TouchSample(identifier: third, phase: .moved, location: TouchPoint(x: 130, y: 100), timestamp: 2.03)
+        )
+        let reversedEffects = input.handle(
+            TouchSample(identifier: fourth, phase: .moved, location: TouchPoint(x: 210, y: 120), timestamp: 2.03)
+        )
+        guard case .scroll(let reversedDelta)? = reversedEffects.last else {
+            XCTFail("Expected reversed scroll, got \(reversedEffects)")
+            return
+        }
+        XCTAssertEqual(reversedDelta.dx, -naturalDelta.dx)
+        XCTAssertEqual(reversedDelta.dy, -naturalDelta.dy)
+    }
+
+    private func scrollTestConfiguration(
+        gain: Double,
+        naturalScrolling: Bool = true,
+        velocityWindow: Double = 0.1,
+        releaseDelay: Double = 0.08
+    ) throws -> GestureConfiguration {
+        try GestureConfiguration(
+            pointer: PointerConfiguration(
+                sensitivity: 1,
+                baseGain: 1,
+                accelerationStrength: 0,
+                accelerationStartSpeed: 100,
+                accelerationFullSpeed: 1_000
+            ),
+            scroll: ScrollConfiguration(
+                gain: gain,
+                inertiaDecayRate: 5,
+                minimumInertiaSpeed: 80,
+                velocityWindow: velocityWindow,
+                releaseDelay: releaseDelay,
+                maximumSpeed: 6_000
+            ),
+            movementTolerance: 5,
+            clickTimeLimit: 0.25,
+            doubleClickInterval: 0.35,
+            twoFingerTapSyncTolerance: 0.15,
+            naturalScrolling: naturalScrolling
+        )
+    }
+
     private func clickConfiguration(
         movementTolerance: Double = 5,
         clickTimeLimit: Double = 0.25,
@@ -995,5 +1629,34 @@ final class GestureEngineTests: XCTestCase {
             clickTimeLimit: clickTimeLimit,
             doubleClickInterval: doubleClickInterval
         )
+    }
+
+    private func feedFastFlick(to engine: GestureEngine) -> (first: TouchIdentifier, second: TouchIdentifier) {
+        let first = TouchIdentifier(rawValue: 1)
+        let second = TouchIdentifier(rawValue: 2)
+        let samples = [
+            TouchSample(identifier: first, phase: .began, location: TouchPoint(x: 100, y: 100), timestamp: 1),
+            TouchSample(identifier: second, phase: .began, location: TouchPoint(x: 180, y: 120), timestamp: 1.01),
+            TouchSample(identifier: first, phase: .moved, location: TouchPoint(x: 130, y: 110), timestamp: 1.03),
+            TouchSample(identifier: second, phase: .moved, location: TouchPoint(x: 210, y: 130), timestamp: 1.03),
+            TouchSample(identifier: first, phase: .moved, location: TouchPoint(x: 170, y: 130), timestamp: 1.06),
+            TouchSample(identifier: second, phase: .moved, location: TouchPoint(x: 250, y: 150), timestamp: 1.06)
+        ]
+        for sample in samples {
+            _ = engine.handle(sample)
+        }
+        return (first, second)
+    }
+
+    private func fastFlickBeforeRelease() throws -> (engine: GestureEngine, first: TouchIdentifier, second: TouchIdentifier) {
+        let engine = GestureEngine(configuration: try scrollTestConfiguration(gain: 1))
+        let touches = feedFastFlick(to: engine)
+        _ = engine.handle(
+            TouchSample(identifier: touches.first, phase: .ended, location: TouchPoint(x: 170, y: 130), timestamp: 1.08)
+        )
+        _ = engine.handle(
+            TouchSample(identifier: touches.second, phase: .ended, location: TouchPoint(x: 250, y: 150), timestamp: 1.085)
+        )
+        return (engine, touches.first, touches.second)
     }
 }

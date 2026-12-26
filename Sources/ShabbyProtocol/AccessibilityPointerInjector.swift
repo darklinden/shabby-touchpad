@@ -64,6 +64,66 @@ public final class AccessibilityPointerInjector: PointerInjecting {
         try injectLeftButton(.leftMouseUp, count: count)
     }
 
+    public func injectRightButtonDown() throws {
+        try injectRightButton(.rightMouseDown)
+    }
+
+    public func injectRightButtonUp() throws {
+        try injectRightButton(.rightMouseUp)
+    }
+
+    public func injectScroll(_ delta: ScrollPixelDelta) throws {
+        guard availability == .available else {
+            throw PointerInjectionFailure.permissionDenied
+        }
+        guard !delta.isZero else {
+            return
+        }
+        let vertical = Int32(clamping: delta.dy)
+        let horizontal = Int32(clamping: delta.dx)
+        guard let event = CGEvent(
+            scrollWheelEvent2Source: CGEventSource(stateID: .hidSystemState),
+            units: .pixel,
+            wheelCount: 2,
+            wheel1: vertical,
+            wheel2: horizontal,
+            wheel3: 0
+        ) else {
+            throw PointerInjectionFailure.eventCreationFailed
+        }
+        event.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: Int64(vertical))
+        event.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: Int64(horizontal))
+        event.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(vertical))
+        event.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: Int64(horizontal))
+        event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: Double(vertical))
+        event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: Double(horizontal))
+        event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        event.post(tap: .cghidEventTap)
+    }
+
+    private func injectRightButton(_ type: CGEventType) throws {
+        guard availability == .available else {
+            throw PointerInjectionFailure.permissionDenied
+        }
+        guard let current = CGEvent(source: nil)?.location else {
+            throw PointerInjectionFailure.eventCreationFailed
+        }
+        guard let event = CGEvent(
+            mouseEventSource: CGEventSource(stateID: .hidSystemState),
+            mouseType: type,
+            mouseCursorPosition: current,
+            mouseButton: .right
+        ) else {
+            throw PointerInjectionFailure.eventCreationFailed
+        }
+        event.setIntegerValueField(.mouseEventButtonNumber, value: 1)
+        event.setIntegerValueField(.mouseEventClickState, value: 1)
+        event.post(tap: .cghidEventTap)
+        if type == .rightMouseUp, !Self.waitForButtonRelease(.right, timeout: 0.05) {
+            throw PointerInjectionFailure.systemRejected
+        }
+    }
+
     private func injectLeftButton(_ type: CGEventType, count: PointerClickCount) throws {
         guard availability == .available else {
             throw PointerInjectionFailure.permissionDenied
@@ -82,20 +142,20 @@ public final class AccessibilityPointerInjector: PointerInjecting {
         event.setIntegerValueField(.mouseEventButtonNumber, value: 0)
         event.setIntegerValueField(.mouseEventClickState, value: Int64(count.rawValue))
         event.post(tap: .cghidEventTap)
-        if type == .leftMouseUp, !Self.waitForLeftButtonRelease(timeout: 0.05) {
+        if type == .leftMouseUp, !Self.waitForButtonRelease(.left, timeout: 0.05) {
             throw PointerInjectionFailure.systemRejected
         }
     }
 
-    private static func waitForLeftButtonRelease(timeout: TimeInterval) -> Bool {
+    private static func waitForButtonRelease(_ button: CGMouseButton, timeout: TimeInterval) -> Bool {
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         while ProcessInfo.processInfo.systemUptime < deadline {
-            if !CGEventSource.buttonState(.combinedSessionState, button: .left) {
+            if !CGEventSource.buttonState(.combinedSessionState, button: button) {
                 return true
             }
             usleep(250)
         }
-        return !CGEventSource.buttonState(.combinedSessionState, button: .left)
+        return !CGEventSource.buttonState(.combinedSessionState, button: button)
     }
 
     private static func waitForCursorToMove(from origin: CGPoint, timeout: TimeInterval) -> Bool {

@@ -1,3 +1,4 @@
+import Foundation
 import ShabbyProtocol
 import ShabbyTouchpadDomain
 import SwiftUI
@@ -15,13 +16,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 @MainActor
 final class ClientController: ObservableObject {
     @Published private(set) var state: ClientState = .stopped
+    @Published private(set) var preferences: TouchpadPreferences
     var onConnectionLost: (() -> Void)?
     private var client: TouchpadClient?
     private var active = false
     private let credentials: CredentialSet
     private let configurationError: CredentialLoadError?
+    private let preferencesStore: TouchpadPreferencesStore
 
-    init() {
+    init(preferencesStore: TouchpadPreferencesStore = TouchpadPreferencesStore()) {
+        self.preferencesStore = preferencesStore
+        preferences = preferencesStore.load()
         do {
             credentials = try PrivateDeploymentBundle.load(from: .main)
             configurationError = nil
@@ -60,6 +65,33 @@ final class ClientController: ObservableObject {
     func leftClick(_ count: PointerClickCount) {
         guard active, isConnected else { return }
         client?.leftClick(count)
+    }
+
+    func rightClick() {
+        guard active, isConnected else { return }
+        client?.rightClick()
+    }
+
+    func scroll(by delta: ScrollDelta) {
+        guard active, isConnected else { return }
+        client?.scroll(by: delta)
+    }
+
+    func updatePointerSensitivity(_ sensitivity: Double) {
+        var updated = preferences
+        updated.pointerSensitivity = sensitivity
+        updatePreferences(updated)
+    }
+
+    func updateNaturalScrolling(_ enabled: Bool) {
+        var updated = preferences
+        updated.naturalScrolling = enabled
+        updatePreferences(updated)
+    }
+
+    private func updatePreferences(_ updated: TouchpadPreferences) {
+        preferencesStore.save(updated)
+        preferences = preferencesStore.load()
     }
 
     private func activate() {
@@ -126,7 +158,11 @@ struct ConnectionStatusView: View {
     }
 
     private var title: String {
-        switch controller.state {
+        Self.title(for: controller.state)
+    }
+
+    static func title(for state: ClientState) -> String {
+        switch state {
         case .stopped:
             return "尚未启动"
         case .notConfigured:
@@ -167,6 +203,242 @@ struct ConnectionStatusView: View {
         case .stopped:
             return .secondary
         }
+    }
+}
+
+struct SettingsView: View {
+    @ObservedObject var controller: ClientController
+    let onReturn: () -> Void
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [
+                    Color(red: 0.07, green: 0.09, blue: 0.14),
+                    Color(red: 0.025, green: 0.032, blue: 0.055)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 12) {
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("触控板设置")
+                            .font(.system(size: 24, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                        Text("调整只影响之后的新操作，并自动保存。")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Color.white.opacity(0.62))
+                    }
+                    Spacer(minLength: 8)
+                    Button(action: onReturn) {
+                        Label("返回触控板", systemImage: "chevron.left")
+                            .font(.system(size: 13, weight: .semibold))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .foregroundStyle(.white)
+                            .background(Capsule().fill(Color(red: 0.16, green: 0.52, blue: 0.4)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("close-settings")
+                }
+
+                HStack(alignment: .top, spacing: 14) {
+                    feelPanel
+                    diagnosticsPanel
+                }
+            }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 12)
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private var feelPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("手感", systemImage: "hand.draw.fill")
+                .font(.system(size: 13, weight: .bold, design: .rounded))
+                .foregroundStyle(Color(red: 0.48, green: 0.9, blue: 0.76))
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("指针灵敏度")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Text(String(format: "%.2f×", controller.preferences.pointerSensitivity))
+                        .font(.system(size: 13, weight: .bold, design: .monospaced))
+                        .foregroundStyle(Color(red: 0.48, green: 0.9, blue: 0.76))
+                }
+                Slider(
+                    value: Binding(
+                        get: { controller.preferences.pointerSensitivity },
+                        set: { controller.updatePointerSensitivity($0) }
+                    ),
+                    in: TouchpadPreferences.sensitivityRange
+                )
+                .tint(Color(red: 0.22, green: 0.72, blue: 0.56))
+                .accessibilityLabel("指针灵敏度")
+                .accessibilityIdentifier("pointer-sensitivity")
+                Text("默认 1.00×，居中为原始速度；向左更慢，向右更快。")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.55))
+            }
+
+            Divider().overlay(Color.white.opacity(0.12))
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("自然滚动")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Text(
+                        controller.preferences.naturalScrolling
+                            ? "已开启：内容随双指同向移动。"
+                            : "已关闭：内容与双指移动方向相反。"
+                    )
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.55))
+                }
+                Spacer(minLength: 8)
+                Toggle(
+                    "",
+                    isOn: Binding(
+                        get: { controller.preferences.naturalScrolling },
+                        set: { controller.updateNaturalScrolling($0) }
+                    )
+                )
+                .labelsHidden()
+                .tint(Color(red: 0.22, green: 0.72, blue: 0.56))
+                .accessibilityLabel("自然滚动")
+                .accessibilityIdentifier("natural-scrolling")
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color.white.opacity(0.065))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.75)
+        )
+    }
+
+    private var diagnosticsPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("连接诊断（只读）", systemImage: "waveform.path.ecg")
+                .font(.system(size: 13, weight: .bold, design: .rounded))
+                .foregroundStyle(Color(red: 0.48, green: 0.78, blue: 1))
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(diagnosticRows.enumerated()), id: \.offset) { _, row in
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(row.0)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Color.white.opacity(0.52))
+                                .frame(width: 54, alignment: .leading)
+                            Text(row.1)
+                                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                .foregroundStyle(Color.white.opacity(0.9))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .allowsHitTesting(false)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color.white.opacity(0.065))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.75)
+        )
+    }
+
+    private var diagnosticRows: [(String, String)] {
+        let status = ConnectionStatusView.title(for: controller.state)
+        switch controller.state {
+        case .connected(let receiver, let info):
+            return [
+                ("状态", status),
+                ("接收端", receiver.name),
+                ("地址", "\(receiver.hostName):\(receiver.port)"),
+                ("协议", "v\(info.protocolVersion) · \(info.tlsVersion)"),
+                ("密码套件", info.cipherSuite),
+                ("密钥编号", info.keyID.rawValue)
+            ]
+        case .connecting(let receiver):
+            return [
+                ("状态", status),
+                ("接收端", receiver.name),
+                ("地址", "\(receiver.hostName):\(receiver.port)"),
+                ("协议", "v\(receiver.protocolVersion)"),
+                ("密钥编号", receiver.keyID.rawValue)
+            ]
+        case .failed(let failure):
+            return [
+                ("状态", status),
+                ("详情", Self.describe(failure))
+            ]
+        case .stopped:
+            return [("状态", status), ("详情", "应用未处于活跃前台。")]
+        case .notConfigured:
+            return [("状态", status), ("详情", "安装包中没有可用的预置凭证。")]
+        case .searching:
+            return [("状态", status), ("详情", "正在通过 Bonjour 查找已发布的接收端。")]
+        }
+    }
+
+    private static func describe(_ failure: ClientFailure) -> String {
+        switch failure {
+        case .credentialMissing(let keyID):
+            if let keyID {
+                return "预置凭证中没有接收端公布的密钥编号 \(keyID)。"
+            }
+            return "预置凭证中没有匹配的密钥编号。"
+        case .authenticationFailed(.authenticationFailed):
+            return "接收端拒绝了预共享密钥认证。"
+        case .authenticationFailed(let error):
+            return "安全会话失败：\(error)"
+        case .protocolMismatch:
+            return "协议版本不受支持。"
+        case .discoveryUnavailable(.permissionDenied):
+            return "缺少本地网络权限。"
+        case .discoveryUnavailable(.networkUnavailable):
+            return "当前没有可用的本地网络。"
+        case .discoveryUnavailable(let error):
+            return "Bonjour 发现失败：\(error)"
+        case .configuration(let error):
+            return "凭证配置错误：\(error)"
+        }
+    }
+}
+
+final class SettingsStatusControl: UIControl {
+    var onActivate: (() -> Void)?
+
+    override func accessibilityActivate() -> Bool {
+        onActivate?()
+        return true
+    }
+}
+
+@MainActor
+final class DisplayLinkProxy: NSObject {
+    weak var owner: TouchpadViewController?
+
+    @objc func step(_ link: CADisplayLink) {
+        owner?.displayLinkFired(link)
     }
 }
 
@@ -291,11 +563,17 @@ final class TouchCaptureView: UIView {
 final class TouchpadViewController: UIViewController {
     private let controller: ClientController
     private let touchView = TouchCaptureView()
-    private let gestureEngine = GestureEngine()
+    private let input: TouchpadInput
     private var statusHost: UIHostingController<ConnectionStatusView>?
+    private let statusControl = SettingsStatusControl()
+    private var settingsHost: UIHostingController<SettingsView>?
+    private var isSettingsOpen = false
+    private var displayLink: CADisplayLink?
+    private let displayLinkProxy = DisplayLinkProxy()
 
     init(controller: ClientController) {
         self.controller = controller
+        input = TouchpadInput(preferences: controller.preferences)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -334,28 +612,146 @@ final class TouchpadViewController: UIViewController {
         ])
         host.didMove(toParent: self)
         statusHost = host
+        statusControl.translatesAutoresizingMaskIntoConstraints = false
+        statusControl.backgroundColor = .clear
+        statusControl.isAccessibilityElement = true
+        statusControl.accessibilityTraits = [.button]
+        statusControl.accessibilityLabel = "打开设置"
+        statusControl.accessibilityIdentifier = "open-settings"
+        statusControl.onActivate = { [weak self] in
+            self?.openSettings()
+        }
+        view.addSubview(statusControl)
+        NSLayoutConstraint.activate([
+            statusControl.leadingAnchor.constraint(equalTo: host.view.leadingAnchor),
+            statusControl.trailingAnchor.constraint(equalTo: host.view.trailingAnchor),
+            statusControl.topAnchor.constraint(equalTo: host.view.topAnchor),
+            statusControl.bottomAnchor.constraint(equalTo: host.view.bottomAnchor)
+        ])
+        let tap = UITapGestureRecognizer(target: self, action: #selector(statusTapped))
+        let longPress = UILongPressGestureRecognizer(target: self, action: #selector(statusHeld(_:)))
+        longPress.minimumPressDuration = 0.4
+        longPress.allowableMovement = 18
+        tap.require(toFail: longPress)
+        statusControl.addGestureRecognizer(tap)
+        statusControl.addGestureRecognizer(longPress)
+        displayLinkProxy.owner = self
     }
 
     private func handle(_ samples: [TouchSample]) {
-        guard controller.isConnected else {
-            gestureEngine.cancel()
+        guard !isSettingsOpen, controller.isConnected else {
+            input.cancelCurrentGesture()
+            stopInertiaFrames()
             return
         }
         for sample in samples {
-            for effect in gestureEngine.handle(sample) {
-                switch effect {
-                case .pointerMoved(let delta):
-                    controller.movePointer(by: delta)
-                case .leftClick(let count):
-                    controller.leftClick(count)
-                }
+            apply(input.handle(sample))
+        }
+        if input.isInertiaActive {
+            startInertiaFrames()
+        } else {
+            stopInertiaFrames()
+        }
+    }
+
+    private func apply(_ effects: [TouchpadEffect]) {
+        for effect in effects {
+            switch effect {
+            case .pointerMoved(let delta):
+                controller.movePointer(by: delta)
+            case .leftClick(let count):
+                controller.leftClick(count)
+            case .rightClick:
+                controller.rightClick()
+            case .scroll(let delta):
+                controller.scroll(by: delta)
             }
         }
     }
 
     private func resetTouchState() {
-        gestureEngine.cancel()
+        input.cancelCurrentGesture()
         touchView.resetTracking()
+        stopInertiaFrames()
+    }
+
+    @objc private func statusTapped() {
+        openSettings()
+    }
+
+    @objc private func statusHeld(_ recognizer: UILongPressGestureRecognizer) {
+        guard recognizer.state == .began else { return }
+        openSettings()
+    }
+
+    private func openSettings() {
+        guard !isSettingsOpen else { return }
+        isSettingsOpen = true
+        input.pause()
+        stopInertiaFrames()
+        touchView.resetTracking()
+        touchView.isUserInteractionEnabled = false
+        statusControl.isEnabled = false
+        let host = UIHostingController(
+            rootView: SettingsView(controller: controller) { [weak self] in
+                self?.closeSettings()
+            }
+        )
+        host.view.backgroundColor = UIColor(red: 0.025, green: 0.032, blue: 0.055, alpha: 1)
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        addChild(host)
+        view.addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            host.view.topAnchor.constraint(equalTo: view.topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+        host.didMove(toParent: self)
+        settingsHost = host
+    }
+
+    private func closeSettings() {
+        guard isSettingsOpen else { return }
+        isSettingsOpen = false
+        if let host = settingsHost {
+            host.willMove(toParent: nil)
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+            settingsHost = nil
+        }
+        input.resume(with: controller.preferences)
+        touchView.resetTracking()
+        touchView.isUserInteractionEnabled = true
+        statusControl.isEnabled = true
+    }
+
+    private func startInertiaFrames() {
+        guard displayLink == nil else { return }
+        let link = CADisplayLink(target: displayLinkProxy, selector: #selector(DisplayLinkProxy.step(_:)))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    private func stopInertiaFrames() {
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    func displayLinkFired(_ link: CADisplayLink) {
+        guard !isSettingsOpen, controller.isConnected else {
+            stopInertiaFrames()
+            return
+        }
+        apply(input.advance(to: link.timestamp))
+        if !input.isInertiaActive {
+            stopInertiaFrames()
+        }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        stopInertiaFrames()
     }
 
     override func viewSafeAreaInsetsDidChange() {

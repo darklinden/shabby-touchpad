@@ -20,9 +20,43 @@ public final class GestureEngine {
         let count: PointerClickCount
     }
 
+    private struct ChordTouch {
+        let identifier: TouchIdentifier
+        let origin: TouchPoint
+        let startedAt: TimeInterval
+        var location: TouchPoint
+        var isLifted = false
+    }
+
+    private struct CentroidSample {
+        let timestamp: TimeInterval
+        let point: TouchPoint
+    }
+
+    private struct Chord {
+        var touches: [ChordTouch]
+        let originCentroid: TouchPoint
+        var emittedCentroid: TouchPoint
+        var isClickEligible: Bool
+        var isScrolling = false
+        var hasLifted = false
+        var lastTimestamp: TimeInterval
+        var lastScrollTimestamp: TimeInterval?
+        var samples: [CentroidSample]
+    }
+
+    private struct Inertia {
+        var velocityX: Double
+        var velocityY: Double
+        var lastTimestamp: TimeInterval
+    }
+
     private var activeTouches: Set<TouchIdentifier> = []
     private var candidate: Candidate?
     private var lastCompletedClick: CompletedClick?
+    private var chord: Chord?
+    private var isSuppressed = false
+    private var inertia: Inertia?
 
     public init(configuration: GestureConfiguration = .standard) {
         self.configuration = configuration
@@ -42,18 +76,90 @@ public final class GestureEngine {
         }
     }
 
+    public func advance(to timestamp: TimeInterval) -> [TouchpadEffect] {
+        guard var motion = inertia, timestamp > motion.lastTimestamp else {
+            return []
+        }
+        let elapsed = timestamp - motion.lastTimestamp
+        let rate = configuration.scroll.inertiaDecayRate
+        let minimumSpeed = configuration.scroll.minimumInertiaSpeed
+        let pixelSpeed = hypot(motion.velocityX, motion.velocityY) * configuration.scroll.gain
+        guard pixelSpeed >= minimumSpeed else {
+            inertia = nil
+            return []
+        }
+        let timeToMinimum = (log(pixelSpeed) - log(minimumSpeed)) / rate
+        let stopsDuringInterval = elapsed >= timeToMinimum
+        let effectiveElapsed = stopsDuringInterval ? max(0, timeToMinimum) : elapsed
+        let decay = stopsDuringInterval
+            ? minimumSpeed / pixelSpeed
+            : exp(-rate * effectiveElapsed)
+        let integral = (1 - decay) / rate
+        let rawDX = motion.velocityX * integral
+        let rawDY = motion.velocityY * integral
+        motion.velocityX *= decay
+        motion.velocityY *= decay
+        motion.lastTimestamp = timestamp
+        inertia = stopsDuringInterval ? nil : motion
+        return scrollEffect(rawDX: rawDX, rawDY: rawDY).map { [$0] } ?? []
+    }
+
+    public var isInertiaActive: Bool {
+        inertia != nil
+    }
+
     public func cancel() {
         activeTouches.removeAll()
         candidate = nil
         lastCompletedClick = nil
+        chord = nil
+        isSuppressed = false
+        inertia = nil
     }
 
     private func began(_ sample: TouchSample) -> [TouchpadEffect] {
         let wasEmpty = activeTouches.isEmpty
         activeTouches.insert(sample.identifier)
-        guard wasEmpty else {
+        if wasEmpty {
+            isSuppressed = false
+            chord = nil
+            inertia = nil
+        } else {
+            let firstCandidate = candidate
             candidate = nil
             lastCompletedClick = nil
+            if activeTouches.count == 2, let first = firstCandidate {
+                let synchronized = sample.timestamp >= first.startedAt
+                    && sample.timestamp - first.startedAt <= configuration.twoFingerTapSyncTolerance
+                let originCentroid = centroid([
+                    first.lastLocation,
+                    sample.location
+                ])
+                chord = Chord(
+                    touches: [
+                        ChordTouch(
+                            identifier: first.identifier,
+                            origin: first.origin,
+                            startedAt: first.startedAt,
+                            location: first.lastLocation
+                        ),
+                        ChordTouch(
+                            identifier: sample.identifier,
+                            origin: sample.location,
+                            startedAt: sample.timestamp,
+                            location: sample.location
+                        )
+                    ],
+                    originCentroid: originCentroid,
+                    emittedCentroid: originCentroid,
+                    isClickEligible: synchronized && !first.isMoving,
+                    lastTimestamp: max(first.startedAt, sample.timestamp),
+                    samples: [CentroidSample(timestamp: sample.timestamp, point: originCentroid)]
+                )
+                return []
+            }
+            chord = nil
+            isSuppressed = true
             return []
         }
         let clickCount: PointerClickCount
@@ -78,7 +184,16 @@ public final class GestureEngine {
     }
 
     private func moved(_ sample: TouchSample) -> [TouchpadEffect] {
+        if var currentChord = chord {
+            guard let index = currentChord.touches.firstIndex(where: { $0.identifier == sample.identifier }) else {
+                return []
+            }
+            let effects = updateChord(&currentChord, index: index, sample: sample)
+            chord = currentChord
+            return effects
+        }
         guard activeTouches.count == 1,
+              !isSuppressed,
               var current = candidate,
               current.identifier == sample.identifier else {
             return []
@@ -139,6 +254,32 @@ public final class GestureEngine {
         guard activeTouches.remove(sample.identifier) != nil else {
             return []
         }
+        if var currentChord = chord {
+            var effects: [TouchpadEffect] = []
+            if let index = currentChord.touches.firstIndex(where: { $0.identifier == sample.identifier }) {
+                effects = updateChord(&currentChord, index: index, sample: sample)
+                currentChord.touches[index].isLifted = true
+                currentChord.hasLifted = true
+            }
+            if activeTouches.isEmpty {
+                chord = nil
+                isSuppressed = false
+                if currentChord.isScrolling {
+                    inertia = inertiaAfterRelease(of: currentChord, at: sample.timestamp)
+                    return effects
+                }
+                inertia = nil
+                return currentChord.isClickEligible ? [.rightClick] : []
+            }
+            chord = currentChord
+            return effects
+        }
+        if isSuppressed {
+            if activeTouches.isEmpty {
+                isSuppressed = false
+            }
+            return []
+        }
         defer { candidate = nil }
         guard let current = candidate, current.identifier == sample.identifier else {
             return []
@@ -160,6 +301,112 @@ public final class GestureEngine {
         }
         lastCompletedClick = CompletedClick(timestamp: sample.timestamp, count: current.clickCount)
         return [.leftClick(current.clickCount)]
+    }
+
+    private func updateChord(
+        _ currentChord: inout Chord,
+        index: Int,
+        sample: TouchSample
+    ) -> [TouchpadEffect] {
+        let touch = currentChord.touches[index]
+        guard sample.timestamp >= touch.startedAt,
+              sample.timestamp >= currentChord.lastTimestamp else {
+            currentChord.isClickEligible = false
+            return []
+        }
+        if sample.timestamp - touch.startedAt > configuration.clickTimeLimit
+            || hypot(
+                sample.location.x - touch.origin.x,
+                sample.location.y - touch.origin.y
+            ) > configuration.movementTolerance {
+            currentChord.isClickEligible = false
+        }
+        currentChord.lastTimestamp = sample.timestamp
+        guard !touch.isLifted, !currentChord.hasLifted else {
+            return []
+        }
+        currentChord.touches[index].location = sample.location
+        let newCentroid = centroid(currentChord.touches.map(\.location))
+        guard newCentroid.x.isFinite, newCentroid.y.isFinite else {
+            return []
+        }
+        if !currentChord.isScrolling {
+            let fromOrigin = ScrollDelta(
+                dx: newCentroid.x - currentChord.originCentroid.x,
+                dy: newCentroid.y - currentChord.originCentroid.y
+            )
+            guard hypot(fromOrigin.dx, fromOrigin.dy) > configuration.movementTolerance else {
+                if newCentroid != currentChord.emittedCentroid {
+                    recordCentroid(
+                        CentroidSample(timestamp: sample.timestamp, point: newCentroid),
+                        in: &currentChord
+                    )
+                    currentChord.emittedCentroid = newCentroid
+                }
+                return []
+            }
+            currentChord.isScrolling = true
+            currentChord.isClickEligible = false
+            currentChord.emittedCentroid = newCentroid
+            currentChord.lastScrollTimestamp = sample.timestamp
+            recordCentroid(
+                CentroidSample(timestamp: sample.timestamp, point: newCentroid),
+                in: &currentChord
+            )
+            return scrollEffect(rawDX: fromOrigin.dx, rawDY: fromOrigin.dy).map { [$0] } ?? []
+        }
+        let delta = ScrollDelta(
+            dx: newCentroid.x - currentChord.emittedCentroid.x,
+            dy: newCentroid.y - currentChord.emittedCentroid.y
+        )
+        currentChord.emittedCentroid = newCentroid
+        guard delta != .zero else {
+            return []
+        }
+        currentChord.lastScrollTimestamp = sample.timestamp
+        recordCentroid(
+            CentroidSample(timestamp: sample.timestamp, point: newCentroid),
+            in: &currentChord
+        )
+        return scrollEffect(rawDX: delta.dx, rawDY: delta.dy).map { [$0] } ?? []
+    }
+
+    private func recordCentroid(_ sample: CentroidSample, in chord: inout Chord) {
+        if let last = chord.samples.last, last.timestamp == sample.timestamp {
+            if chord.samples.count >= 2,
+               chord.samples[chord.samples.count - 2].timestamp == sample.timestamp {
+                chord.samples[chord.samples.count - 1] = sample
+            } else {
+                chord.samples.append(sample)
+            }
+        } else {
+            chord.samples.append(sample)
+        }
+        let cutoff = sample.timestamp - configuration.scroll.velocityWindow
+        if let firstRetained = chord.samples.firstIndex(where: { $0.timestamp >= cutoff }),
+           firstRetained > 0 {
+            chord.samples.removeFirst(firstRetained)
+        }
+    }
+
+    private func centroid(_ points: [TouchPoint]) -> TouchPoint {
+        let count = Double(points.count)
+        return TouchPoint(
+            x: points.reduce(0) { $0 + $1.x } / count,
+            y: points.reduce(0) { $0 + $1.y } / count
+        )
+    }
+
+    private func scrollEffect(rawDX: Double, rawDY: Double) -> TouchpadEffect? {
+        let direction = configuration.naturalScrolling ? 1.0 : -1.0
+        let delta = ScrollDelta(
+            dx: rawDX * configuration.scroll.gain * direction,
+            dy: rawDY * configuration.scroll.gain * direction
+        )
+        guard delta.isFinite, delta != .zero else {
+            return nil
+        }
+        return .scroll(delta)
     }
 
     private func finalMovement(_ sample: TouchSample, from current: Candidate) -> [TouchpadEffect] {
@@ -196,10 +443,50 @@ public final class GestureEngine {
         guard activeTouches.remove(identifier) != nil else {
             return []
         }
+        if chord != nil {
+            chord = nil
+            isSuppressed = !activeTouches.isEmpty
+            lastCompletedClick = nil
+            inertia = nil
+            return []
+        }
         if candidate?.identifier == identifier {
             candidate = nil
         }
+        isSuppressed = !activeTouches.isEmpty
         lastCompletedClick = nil
         return []
+    }
+
+    private func inertiaAfterRelease(of chord: Chord, at releaseTime: TimeInterval) -> Inertia? {
+        guard let lastScrollTimestamp = chord.lastScrollTimestamp,
+              releaseTime >= lastScrollTimestamp,
+              releaseTime - lastScrollTimestamp <= configuration.scroll.releaseDelay else {
+            return nil
+        }
+        let cutoff = releaseTime - configuration.scroll.velocityWindow
+        guard let oldest = chord.samples.first(where: { $0.timestamp >= cutoff && $0.timestamp < releaseTime }) else {
+            return nil
+        }
+        let duration = releaseTime - oldest.timestamp
+        guard duration > 0 else {
+            return nil
+        }
+        var velocityX = (chord.emittedCentroid.x - oldest.point.x) / duration
+        var velocityY = (chord.emittedCentroid.y - oldest.point.y) / duration
+        guard velocityX.isFinite, velocityY.isFinite else {
+            return nil
+        }
+        let rawSpeed = hypot(velocityX, velocityY)
+        let pixelSpeed = rawSpeed * configuration.scroll.gain
+        guard pixelSpeed >= configuration.scroll.minimumInertiaSpeed else {
+            return nil
+        }
+        if pixelSpeed > configuration.scroll.maximumSpeed {
+            let scale = configuration.scroll.maximumSpeed / pixelSpeed
+            velocityX *= scale
+            velocityY *= scale
+        }
+        return Inertia(velocityX: velocityX, velocityY: velocityY, lastTimestamp: releaseTime)
     }
 }

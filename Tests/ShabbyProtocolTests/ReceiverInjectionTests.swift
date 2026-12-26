@@ -509,6 +509,176 @@ final class ReceiverInjectionTests: XCTestCase {
         XCTAssertEqual(server.status.phase, .stopped)
     }
 
+    func testAuthenticatedRightClickScrollAndPointerCommandsReachInjectorInExactOrder() throws {
+        let (server, client, injector) = try connectedHarness(serviceName: "Gesture Injection Receiver")
+        defer {
+            client.stop()
+            server.stop()
+        }
+        let delivered = expectation(description: "move, scroll, right click, scroll and move delivered")
+        delivered.expectedFulfillmentCount = 6
+        injector.onInjection = { delivered.fulfill() }
+
+        client.movePointer(by: PointerDelta(dx: 4, dy: 0))
+        client.scroll(by: ScrollDelta(dx: -3, dy: 7))
+        client.rightClick()
+        client.scroll(by: ScrollDelta(dx: 2, dy: -5))
+        client.movePointer(by: PointerDelta(dx: -2, dy: 1))
+        wait(for: [delivered], timeout: 3)
+
+        XCTAssertEqual(
+            injector.commands,
+            [
+                .move(PointerPixelDelta(dx: 4, dy: 0)),
+                .scroll(ScrollPixelDelta(dx: -3, dy: 7)),
+                .rightButtonDown,
+                .rightButtonUp,
+                .scroll(ScrollPixelDelta(dx: 2, dy: -5)),
+                .move(PointerPixelDelta(dx: -2, dy: 1))
+            ]
+        )
+        XCTAssertEqual(injector.attemptedCommandList, injector.commands)
+        injector.onInjection = nil
+    }
+
+    func testTransientRightButtonUpFailureRetriesReleaseWithoutLeavingRightButtonHeld() throws {
+        let (server, client, injector) = try connectedHarness(serviceName: "Right Release Receiver")
+        defer {
+            client.stop()
+            server.stop()
+        }
+        injector.failInjections(after: 1, count: 1, with: .eventCreationFailed)
+        let retried = expectation(description: "right click retries release once")
+        retried.expectedFulfillmentCount = 3
+        injector.onInjection = { retried.fulfill() }
+        client.rightClick()
+        wait(for: [retried], timeout: 3)
+
+        XCTAssertEqual(
+            injector.attemptedCommandList,
+            [.rightButtonDown, .rightButtonUp, .rightButtonUp]
+        )
+        XCTAssertEqual(injector.commands, [.rightButtonDown, .rightButtonUp])
+        XCTAssertEqual(server.status.phase, .connected)
+
+        let scrolled = expectation(description: "scroll still works after recovered right release")
+        injector.onInjection = { scrolled.fulfill() }
+        client.scroll(by: ScrollDelta(dx: -1, dy: 2))
+        wait(for: [scrolled], timeout: 3)
+        XCTAssertEqual(
+            injector.commands,
+            [.rightButtonDown, .rightButtonUp, .scroll(ScrollPixelDelta(dx: -1, dy: 2))]
+        )
+        injector.onInjection = nil
+    }
+
+    func testNaturalScrollDirectionIsReversedOnlyOnceBeforeReachingInjector() throws {
+        func semanticScrolls(naturalScrolling: Bool) throws -> [ScrollDelta] {
+            let configuration = try GestureConfiguration(
+                pointer: PointerConfiguration(
+                    sensitivity: 1,
+                    baseGain: 1,
+                    accelerationStrength: 0,
+                    accelerationStartSpeed: 100,
+                    accelerationFullSpeed: 1_000
+                ),
+                scroll: ScrollConfiguration(
+                    gain: 1,
+                    inertiaDecayRate: 5,
+                    minimumInertiaSpeed: 80,
+                    velocityWindow: 0.1,
+                    releaseDelay: 0.08,
+                    maximumSpeed: 6_000
+                ),
+                movementTolerance: 5,
+                naturalScrolling: naturalScrolling
+            )
+            let engine = GestureEngine(configuration: configuration)
+            let first = TouchIdentifier(rawValue: 1)
+            let second = TouchIdentifier(rawValue: 2)
+            var effects: [TouchpadEffect] = []
+            effects += engine.handle(
+                TouchSample(identifier: first, phase: .began, location: TouchPoint(x: 100, y: 100), timestamp: 1)
+            )
+            effects += engine.handle(
+                TouchSample(identifier: second, phase: .began, location: TouchPoint(x: 180, y: 120), timestamp: 1.01)
+            )
+            effects += engine.handle(
+                TouchSample(identifier: first, phase: .moved, location: TouchPoint(x: 110, y: 104), timestamp: 1.04)
+            )
+            effects += engine.handle(
+                TouchSample(identifier: second, phase: .moved, location: TouchPoint(x: 190, y: 124), timestamp: 1.04)
+            )
+            return effects.compactMap { effect in
+                guard case .scroll(let delta) = effect else { return nil }
+                return delta
+            }
+        }
+        let natural = try semanticScrolls(naturalScrolling: true)
+        let reversed = try semanticScrolls(naturalScrolling: false)
+        XCTAssertEqual(natural, [ScrollDelta(dx: 5, dy: 2), ScrollDelta(dx: 5, dy: 2)])
+        XCTAssertEqual(reversed, natural.map { ScrollDelta(dx: -$0.dx, dy: -$0.dy) })
+
+        let (server, client, injector) = try connectedHarness(serviceName: "Natural Direction Receiver")
+        defer {
+            client.stop()
+            server.stop()
+        }
+        let delivered = expectation(description: "all semantic scrolls delivered without another flip")
+        delivered.expectedFulfillmentCount = natural.count + reversed.count
+        injector.onInjection = { delivered.fulfill() }
+        for delta in natural + reversed {
+            client.scroll(by: delta)
+        }
+        wait(for: [delivered], timeout: 3)
+
+        XCTAssertEqual(
+            injector.commands,
+            [
+                .scroll(ScrollPixelDelta(dx: 5, dy: 2)),
+                .scroll(ScrollPixelDelta(dx: 5, dy: 2)),
+                .scroll(ScrollPixelDelta(dx: -5, dy: -2)),
+                .scroll(ScrollPixelDelta(dx: -5, dy: -2))
+            ]
+        )
+        injector.onInjection = nil
+    }
+
+    private func connectedHarness(
+        serviceName: String
+    ) throws -> (ReceiverServer, TouchpadClient, RecordingPointerInjector) {
+        let injector = RecordingPointerInjector()
+        let server = ReceiverServer(
+            credentials: try primaryCredentials(),
+            serviceName: serviceName,
+            pointerInjector: injector
+        )
+        let ready = expectation(description: "\(serviceName) ready")
+        let connected = expectation(description: "\(serviceName) injection ready")
+        var advertisement: ReceiverAdvertisement?
+        var announcedReady = false
+        var announcedConnected = false
+        server.onStatusChange = { status in
+            if !announcedReady, status.phase == .waiting, let value = status.advertisement {
+                announcedReady = true
+                advertisement = value
+                ready.fulfill()
+            }
+            if !announcedConnected, status.phase == .connected {
+                announcedConnected = true
+                connected.fulfill()
+            }
+        }
+        server.start()
+        wait(for: [ready], timeout: 5)
+        let ad = try XCTUnwrap(advertisement)
+        let (client, discovery) = makeClient(for: ad)
+        connect(client, discovery: discovery, to: ad)
+        wait(for: [connected], timeout: 5)
+        XCTAssertTrue(injector.commands.isEmpty)
+        return (server, client, injector)
+    }
+
     private func primaryCredentials() throws -> CredentialSet {
         try CredentialSet(entries: [TestCredentials.primary], activeKeyID: TestCredentials.primaryID)
     }

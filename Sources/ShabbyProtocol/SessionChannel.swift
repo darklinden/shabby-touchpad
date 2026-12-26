@@ -60,6 +60,20 @@ public final class SessionChannel {
         }
     }
 
+    public func sendRightClick() {
+        queue.async { [weak self] in
+            guard let self, !self.cancelled, !self.finished else { return }
+            self.accept(self.session.sendRightClick())
+        }
+    }
+
+    public func sendScroll(_ delta: ScrollDelta) {
+        queue.async { [weak self] in
+            guard let self, !self.cancelled, !self.finished else { return }
+            self.accept(self.session.sendScroll(delta))
+        }
+    }
+
     private func beginLocked() {
         guard !cancelled, !finished else { return }
         beganAt = Self.now()
