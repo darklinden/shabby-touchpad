@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import ShabbyTouchpadDomain
 
 public enum ReceiverFailure: Error, Equatable, Sendable {
     case configuration(CredentialLoadError)
@@ -12,6 +13,7 @@ public struct ReceiverStatus: Equatable, Sendable {
         case starting
         case waiting
         case connected
+        case injectionUnavailable(PointerInjectionFailure)
         case error
     }
 
@@ -20,19 +22,22 @@ public struct ReceiverStatus: Equatable, Sendable {
     public var connectedClient: SessionInfo?
     public var lastClientError: SessionError?
     public var error: ReceiverFailure?
+    public var injectionAvailability: PointerInjectionAvailability
 
     public init(
         phase: Phase = .stopped,
         advertisement: ReceiverAdvertisement? = nil,
         connectedClient: SessionInfo? = nil,
         lastClientError: SessionError? = nil,
-        error: ReceiverFailure? = nil
+        error: ReceiverFailure? = nil,
+        injectionAvailability: PointerInjectionAvailability = .available
     ) {
         self.phase = phase
         self.advertisement = advertisement
         self.connectedClient = connectedClient
         self.lastClientError = lastClientError
         self.error = error
+        self.injectionAvailability = injectionAvailability
     }
 }
 
@@ -43,14 +48,25 @@ public final class ReceiverServer {
 
     private let credentials: CredentialSet
     private let serviceName: String
+    private let pointerInjector: PointerInjecting
     private let queue = DispatchQueue(label: "dev.shabby.touchpad.receiver")
     private let queueKey = DispatchSpecificKey<UInt8>()
     private var listener: NWListener?
     private var activeChannel: SessionChannel?
+    private var availabilityTimer: DispatchSourceTimer?
+    private var pointerAccumulator = PointerMotionAccumulator()
+    private var observedInjectionAvailability: PointerInjectionAvailability
+    private var injectionRejection: PointerInjectionFailure?
     private var running = false
 
-    public init(credentials: CredentialSet, serviceName: String? = nil) {
+    public init(
+        credentials: CredentialSet,
+        serviceName: String? = nil,
+        pointerInjector: PointerInjecting
+    ) {
         self.credentials = credentials
+        self.pointerInjector = pointerInjector
+        observedInjectionAvailability = pointerInjector.availability
         if let serviceName {
             self.serviceName = serviceName
         } else {
@@ -82,14 +98,22 @@ public final class ReceiverServer {
             publish(ReceiverStatus(phase: .error, error: .configuration(.missing)))
             return
         }
+        let availability = pointerInjector.availability
+        observedInjectionAvailability = availability
+        injectionRejection = nil
+        pointerAccumulator.reset()
         running = true
-        publish(ReceiverStatus(phase: .starting))
+        publish(ReceiverStatus(phase: .starting, injectionAvailability: availability))
         log("starting receiver \(serviceName), protocol \(TouchpadProtocol.version), key id \(credential.keyID)")
+        startAvailabilityTimerLocked()
         attemptListener(on: TouchpadProtocol.preferredPort, isPreferred: true, credential: credential)
     }
 
     private func stopLocked() {
         running = false
+        stopAvailabilityTimerLocked()
+        pointerAccumulator.reset()
+        injectionRejection = nil
         listener?.stateUpdateHandler = nil
         listener?.newConnectionHandler = nil
         listener?.cancel()
@@ -100,8 +124,23 @@ public final class ReceiverServer {
         activeChannel?.cancel()
         activeChannel = nil
         if status.phase != .stopped {
-            publish(ReceiverStatus(phase: .stopped))
+            publish(ReceiverStatus(phase: .stopped, injectionAvailability: pointerInjector.availability))
         }
+    }
+
+    private func startAvailabilityTimerLocked() {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + .milliseconds(200), repeating: .milliseconds(200), leeway: .milliseconds(50))
+        timer.setEventHandler { [weak self] in
+            self?.refreshInjectionAvailabilityLocked()
+        }
+        availabilityTimer = timer
+        timer.resume()
+    }
+
+    private func stopAvailabilityTimerLocked() {
+        availabilityTimer?.cancel()
+        availabilityTimer = nil
     }
 
     private func attemptListener(on port: UInt16?, isPreferred: Bool, credential: Credential) {
@@ -153,7 +192,15 @@ public final class ReceiverServer {
                 protocolVersion: Int(TouchpadProtocol.version),
                 keyID: credential.keyID
             )
-            publish(ReceiverStatus(phase: .waiting, advertisement: advertisement))
+            let availability = pointerInjector.availability
+            observedInjectionAvailability = availability
+            publish(
+                ReceiverStatus(
+                    phase: .waiting,
+                    advertisement: advertisement,
+                    injectionAvailability: availability
+                )
+            )
             log("advertising service=\(serviceName) type=\(TouchpadProtocol.bonjourServiceType) port=\(actualPort) protocol=\(TouchpadProtocol.version) kid=\(credential.keyID)")
         case .failed(let error):
             self.listener = nil
@@ -222,24 +269,44 @@ public final class ReceiverServer {
         guard running, activeChannel === channel else { return }
         switch event {
         case .stateChanged(.connected(let info)):
+            injectionRejection = nil
+            pointerAccumulator.reset()
+            let availability = pointerInjector.availability
+            observedInjectionAvailability = availability
             var next = status
-            next.phase = .connected
             next.connectedClient = info
             next.lastClientError = nil
             next.error = nil
+            next.injectionAvailability = availability
+            switch availability {
+            case .available:
+                next.phase = .connected
+            case .unavailable(let failure):
+                next.phase = .injectionUnavailable(failure)
+            }
             publish(next)
             log("connected using TLS 1.3 PSK, cipher \(info.cipherSuite), protocol \(info.protocolVersion)")
+            if case .unavailable(let failure) = availability {
+                log("pointer injection unavailable: \(failure)")
+            }
         case .heartbeatSent:
             break
         case .heartbeatReceived:
             break
         case .heartbeatAcknowledged:
             break
+        case .pointerMoved(let delta):
+            injectPointerMove(delta, from: channel)
         case .stateChanged(.failed(let error)):
+            pointerAccumulator.reset()
+            injectionRejection = nil
+            let availability = pointerInjector.availability
+            observedInjectionAvailability = availability
             var next = status
             next.phase = next.advertisement == nil ? .error : .waiting
             next.connectedClient = nil
             next.lastClientError = error
+            next.injectionAvailability = availability
             publish(next)
             log("rejected client session: \(error)")
         case .stateChanged:
@@ -247,23 +314,115 @@ public final class ReceiverServer {
         }
     }
 
+    private func injectPointerMove(_ delta: PointerDelta, from channel: SessionChannel) {
+        guard running, activeChannel === channel, status.connectedClient != nil else { return }
+        let availability = pointerInjector.availability
+        if availability != observedInjectionAvailability {
+            observedInjectionAvailability = availability
+            injectionRejection = nil
+        }
+        if let rejection = injectionRejection {
+            reportInjectionUnavailable(rejection)
+            return
+        }
+        if case .unavailable(let failure) = availability {
+            reportInjectionUnavailable(failure)
+            return
+        }
+        let pixels = pointerAccumulator.consume(delta)
+        guard !pixels.isZero else { return }
+        do {
+            try pointerInjector.injectPointerMove(pixels)
+        } catch {
+            pointerAccumulator.reset()
+            let failure = error as? PointerInjectionFailure ?? .unavailable(String(describing: error))
+            injectionRejection = failure
+            reportInjectionUnavailable(failure)
+        }
+    }
+
+    private func reportInjectionUnavailable(_ failure: PointerInjectionFailure) {
+        guard running, status.connectedClient != nil else { return }
+        let reported = PointerInjectionAvailability.unavailable(failure)
+        let phase = ReceiverStatus.Phase.injectionUnavailable(failure)
+        guard status.phase != phase || status.injectionAvailability != reported else { return }
+        var next = status
+        next.phase = phase
+        next.injectionAvailability = reported
+        publish(next)
+        log("pointer injection unavailable: \(failure)")
+    }
+
+    private func refreshInjectionAvailabilityLocked() {
+        guard running else { return }
+        let actual = pointerInjector.availability
+        if actual != observedInjectionAvailability {
+            observedInjectionAvailability = actual
+            injectionRejection = nil
+        }
+        let reported: PointerInjectionAvailability
+        if let rejection = injectionRejection, actual == .available {
+            reported = .unavailable(rejection)
+        } else {
+            reported = actual
+        }
+        var next = status
+        var changed = false
+        if next.injectionAvailability != reported {
+            next.injectionAvailability = reported
+            changed = true
+        }
+        if next.connectedClient != nil {
+            let desiredPhase: ReceiverStatus.Phase
+            switch reported {
+            case .available:
+                desiredPhase = .connected
+            case .unavailable(let failure):
+                desiredPhase = .injectionUnavailable(failure)
+            }
+            if next.phase != desiredPhase {
+                next.phase = desiredPhase
+                changed = true
+            }
+        }
+        if changed {
+            publish(next)
+        }
+    }
+
     private func transportFailed(for channel: SessionChannel?) {
         guard running, let channel, activeChannel === channel else { return }
         guard status.connectedClient != nil || status.phase == .connected else { return }
+        pointerAccumulator.reset()
+        injectionRejection = nil
+        let availability = pointerInjector.availability
+        observedInjectionAvailability = availability
         var next = status
         next.phase = next.advertisement == nil ? .error : .waiting
         next.connectedClient = nil
+        next.injectionAvailability = availability
         publish(next)
         log("client transport closed")
     }
 
     private func reportListeningFailure(_ detail: String) {
         running = false
+        stopAvailabilityTimerLocked()
+        pointerAccumulator.reset()
+        injectionRejection = nil
         listener?.stateUpdateHandler = nil
         listener?.newConnectionHandler = nil
         listener?.cancel()
         listener = nil
-        publish(ReceiverStatus(phase: .error, error: .listening(detail)))
+        let availability = pointerInjector.availability
+        observedInjectionAvailability = availability
+        publish(
+            ReceiverStatus(
+                phase: .error,
+                error: .listening(detail),
+                injectionAvailability: availability
+            )
+        )
         log(detail)
     }
 

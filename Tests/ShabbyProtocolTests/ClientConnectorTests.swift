@@ -126,7 +126,11 @@ final class ClientConnectorTests: XCTestCase {
 
     func testRealTCPChannelsAuthenticateThroughConnectorAndRejectWrongSharedKey() throws {
         let serverCredentials = try CredentialSet(entries: [TestCredentials.primary], activeKeyID: TestCredentials.primaryID)
-        let server = ReceiverServer(credentials: serverCredentials, serviceName: "Test Touchpad Receiver")
+        let server = ReceiverServer(
+            credentials: serverCredentials,
+            serviceName: "Test Touchpad Receiver",
+            pointerInjector: RecordingPointerInjector()
+        )
         let ready = expectation(description: "receiver advertises actual port")
         var readyAdvertisement: ReceiverAdvertisement?
         var didFulfillReady = false
@@ -215,8 +219,16 @@ final class ClientConnectorTests: XCTestCase {
 
     func testMultipleRejectedCandidatesAreAllBlockedWithoutAuthenticationLoop() throws {
         let credentials = try CredentialSet(entries: [TestCredentials.primary], activeKeyID: TestCredentials.primaryID)
-        let first = ReceiverServer(credentials: credentials, serviceName: "Wrong Key Receiver A")
-        let second = ReceiverServer(credentials: credentials, serviceName: "Wrong Key Receiver B")
+        let first = ReceiverServer(
+            credentials: credentials,
+            serviceName: "Wrong Key Receiver A",
+            pointerInjector: RecordingPointerInjector()
+        )
+        let second = ReceiverServer(
+            credentials: credentials,
+            serviceName: "Wrong Key Receiver B",
+            pointerInjector: RecordingPointerInjector()
+        )
         defer {
             first.stop()
             second.stop()
@@ -286,7 +298,11 @@ final class ClientConnectorTests: XCTestCase {
 
     func testTransportFailureAfterBlockedCandidateSettlesIntoActiveRetryState() throws {
         let credentials = try CredentialSet(entries: [TestCredentials.primary], activeKeyID: TestCredentials.primaryID)
-        let server = ReceiverServer(credentials: credentials, serviceName: "Transport Retry Receiver")
+        let server = ReceiverServer(
+            credentials: credentials,
+            serviceName: "Transport Retry Receiver",
+            pointerInjector: RecordingPointerInjector()
+        )
         defer { server.stop() }
         var advertisement: ReceiverAdvertisement?
         let ready = expectation(description: "receiver advertises")

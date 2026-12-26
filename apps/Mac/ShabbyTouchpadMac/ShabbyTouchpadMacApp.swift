@@ -1,5 +1,6 @@
 import AppKit
 import ShabbyProtocol
+import ShabbyTouchpadDomain
 import SwiftUI
 
 @MainActor
@@ -20,6 +21,8 @@ final class ReceiverController: ObservableObject {
             return "shield.lefthalf.filled"
         case .error:
             return "exclamationmark.shield.fill"
+        case .injectionUnavailable:
+            return "hand.raised.slash.fill"
         case .starting:
             return "shield"
         case .stopped:
@@ -37,9 +40,14 @@ final class ReceiverController: ObservableObject {
         case .starting:
             return "正在启动"
         case .waiting:
+            if let failure = status.injectionAvailability.failure {
+                return Self.title(for: failure)
+            }
             return status.lastClientError == nil ? "等待客户端认证" : "等待新的客户端认证"
         case .connected:
             return "已连接"
+        case .injectionUnavailable(let failure):
+            return Self.title(for: failure)
         case .error:
             return "接收端错误"
         }
@@ -67,17 +75,29 @@ final class ReceiverController: ObservableObject {
         case .starting:
             return "正在准备安全发现与监听端口…"
         case .waiting:
+            if let failure = status.injectionAvailability.failure {
+                return Self.injectionDetail(failure, waiting: true)
+            }
             if let rejected = status.lastClientError {
                 return "最近一次客户端认证被拒绝：\(Self.describe(rejected))"
             }
             return "服务正在广播，等待持有匹配密钥的客户端。"
         case .connected:
-            return "安全通道已建立，心跳保活中。"
+            return "安全通道已建立，正在注入单指相对移动。"
+        case .injectionUnavailable(let failure):
+            return Self.injectionDetail(failure, waiting: false)
         case .stopped:
             return "接收端已停止，不再接受连接。"
         case .error:
             return "接收端不可用。"
         }
+    }
+
+    var needsAccessibilityPermission: Bool {
+        if case .unavailable(.permissionDenied) = status.injectionAvailability {
+            return true
+        }
+        return false
     }
 
     func start() {
@@ -90,7 +110,10 @@ final class ReceiverController: ObservableObject {
             guard credentials.activeCredential != nil else {
                 throw CredentialLoadError.missing
             }
-            let receiver = ReceiverServer(credentials: credentials)
+            let receiver = ReceiverServer(
+                credentials: credentials,
+                pointerInjector: AccessibilityPointerInjector()
+            )
             receiver.onStatusChange = { [weak self] next in
                 DispatchQueue.main.async {
                     self?.status = next
@@ -122,6 +145,15 @@ final class ReceiverController: ObservableObject {
         server = nil
     }
 
+    func openAccessibilitySettings() {
+        guard let url = URL(
+            string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        ) else {
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
+
     private static func describeConfiguration(_ error: CredentialLoadError) -> String {
         switch error {
         case .missing:
@@ -133,6 +165,30 @@ final class ReceiverController: ObservableObject {
         case .malformed, .invalidCredential:
             return "接收端凭据文件无效。请在终端重新运行部署脚本。"
         }
+    }
+
+    private static func title(for failure: PointerInjectionFailure) -> String {
+        switch failure {
+        case .permissionDenied:
+            return "需要辅助功能授权"
+        case .eventCreationFailed, .systemRejected, .unavailable:
+            return "指针注入不可用"
+        }
+    }
+
+    private static func injectionDetail(_ failure: PointerInjectionFailure, waiting: Bool) -> String {
+        let reason: String
+        switch failure {
+        case .permissionDenied:
+            reason = "未获得辅助功能授权。请在“系统设置 → 隐私与安全性 → 辅助功能”中允许 Shabby Touchpad；授权前不会注入任何移动。"
+        case .eventCreationFailed:
+            reason = "系统无法创建指针事件，未注入任何移动。"
+        case .systemRejected:
+            reason = "系统拒绝了指针注入，可能正处于安全输入或登录界面；未注入任何移动。"
+        case .unavailable(let detail):
+            reason = "指针注入不可用：\(detail)"
+        }
+        return waiting ? reason + " 服务仍在等待客户端认证。" : reason
     }
 
     static func describe(_ error: SessionError) -> String {
@@ -198,6 +254,14 @@ struct ReceiverMenuView: View {
                     detailRow("客户端密钥编号", client.keyID.rawValue)
                 }
             }
+            if controller.needsAccessibilityPermission {
+                Divider()
+                Button("打开辅助功能设置") {
+                    AccessibilityPointerInjector.requestAuthorization()
+                    controller.openAccessibilitySettings()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
             Divider()
             Button("退出 Shabby Touchpad") {
                 controller.shutdown()
@@ -215,9 +279,11 @@ struct ReceiverMenuView: View {
         case .connected:
             return .green
         case .waiting:
-            return .blue
+            return controller.status.injectionAvailability == .available ? .blue : .orange
         case .error:
             return .red
+        case .injectionUnavailable:
+            return .orange
         case .starting, .stopped:
             return .secondary
         }

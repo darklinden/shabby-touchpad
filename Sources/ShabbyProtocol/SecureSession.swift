@@ -1,4 +1,5 @@
 import Foundation
+import ShabbyTouchpadDomain
 
 public struct SessionInfo: Equatable, Sendable {
     public let keyID: KeyID
@@ -21,6 +22,7 @@ public enum SessionEvent: Equatable, Sendable {
     case heartbeatSent(UInt64)
     case heartbeatReceived(UInt64)
     case heartbeatAcknowledged(UInt64)
+    case pointerMoved(PointerDelta)
 }
 
 public struct SessionOutput: Sendable {
@@ -184,8 +186,19 @@ public final class SecureSession {
         default:
             state = .closed
             output.events.append(.stateChanged(.closed))
+        }
+        return output
+    }
+
+    public func sendPointerMove(_ delta: PointerDelta) -> SessionOutput {
+        var output = SessionOutput()
+        guard role == .client, case .connected = state,
+              let payload = PointerMovePayload.encode(delta) else {
             return output
         }
+        transmit(.pointerMove, payload: payload, output: &output)
+        appendOutbound(to: &output)
+        return output
     }
 
     private var isTerminal: Bool {
@@ -328,6 +341,12 @@ public final class SecureSession {
                 pendingPing = nil
                 lastValidInboundAt = now
                 output.events.append(.heartbeatAcknowledged(counter))
+            case WireMessageType.pointerMove.rawValue:
+                guard role == .server else {
+                    throw SessionError.unexpectedMessage
+                }
+                let delta = try PointerMovePayload.decode(envelope.payload)
+                output.events.append(.pointerMoved(delta))
             default:
                 throw SessionError.unexpectedMessage
             }

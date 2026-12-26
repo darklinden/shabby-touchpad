@@ -1,16 +1,18 @@
 # Shabby Touchpad
 
 原生 macOS 菜单栏接收端、iPhone 横屏应用与共享安全会话协议。本仓库目前实现工单
-[01: 真实设备间的安全发现与会话](.scratch/touchpad/issues/01-secure-lan-session.md)：
-设备通过 Bonjour 发现，使用标准 TLS 1.3 外部预共享密钥完成双向认证，然后只交换连接验证心跳。
-尚未实现任何指针移动、触控注入、键盘或剪贴板功能。
+[01: 真实设备间的安全发现与会话](.scratch/touchpad/issues/01-secure-lan-session.md) 与
+[02: 单指相对移动直达 Mac](.scratch/touchpad/issues/02-pointer-to-mac.md)：
+设备通过 Bonjour 发现，使用标准 TLS 1.3 外部预共享密钥完成双向认证，再把单指相对移动经认证加密会话送到
+Mac，由公开辅助功能接口注入光标。点击、滚动、拖拽、键盘与剪贴板尚未实现。
 
 ## 组成
 
 - `Sources/CTLSCore`：OpenSSL 4.1.1 的薄 C 封装，直接使用标准 TLS 1.3 external PSK API。
-- `Sources/ShabbyProtocol`：凭证、有限域帧、真实 TLS 会话、Bonjour TXT/SRV、TCP 通道、接收端与客户端连接器。
-- `apps/Mac/ShabbyTouchpadMac`：`LSUIElement` SwiftUI `MenuBarExtra` 菜单栏应用，默认绑定 TCP `56767`。
-- `apps/iOS/ShabbyTouchpad`：仅横屏的 SwiftUI 应用壳，顶部为不可接收触控的自绘状态条，其余区域是触控面。
+- `Sources/ShabbyTouchpadDomain`：不依赖 UIKit、网络或系统时钟的纯 Swift 领域模块；触点、手势引擎、指针配置、亚像素累计和注入端口都在这里。
+- `Sources/ShabbyProtocol`：凭证、有限域帧、真实 TLS 会话、Bonjour TXT/SRV、TCP 通道、接收端、客户端连接器与 macOS 辅助功能注入适配器。
+- `apps/Mac/ShabbyTouchpadMac`：`LSUIElement` SwiftUI `MenuBarExtra` 菜单栏应用，默认绑定 TCP `56767`，显示真实注入可用性。
+- `apps/iOS/ShabbyTouchpad`：仅横屏的 SwiftUI 应用壳，顶部为不可接收触控的自绘状态条，其余区域采集稳定触点身份并驱动纯手势引擎。
 - `Tests/ShabbyProtocolTests`：不替换 TLS、认证或密码实现的确定性测试，以及真实本机 TCP/Bonjour 路径的集成测试。
 - `scripts/bootstrap-openssl.sh`：校验官方源码哈希并构建三平台静态 OpenSSL 的 `OpenSSL.xcframework`。
 - `scripts/provision.sh`：生成并注入一次部署的随机 256 位 PSK 与公开密钥编号。
@@ -74,6 +76,12 @@ open build/DerivedData/Build/Products/Debug/ShabbyTouchpadMac.app
 
 无凭据、文件不可读、目录或文件权限过宽、格式无效时，应用显示“配置错误”并拒绝开始监听。
 
+首次使用前须在“系统设置 → 隐私与安全性 → 辅助功能”允许 Shabby Touchpad。权限检查同时确认
+`AXIsProcessTrusted()` 与 `CGPreflightPostEventAccess()`；未授权、授权在运行中被撤销、系统无法创建事件或拒绝
+实际光标移动时，接收端显示橙色“需要辅助功能授权”或“指针注入不可用”并给出原因，绝不把网络认证成功显示成
+可操作的“已连接”。面板提供“打开辅助功能设置”，授权恢复后轮询状态会自动转为“已连接”；手机只在已认证会话中
+发送相对移动，接收端只在自身确认可注入时才把它交给系统，不可注入时界面持续显示原因。
+
 ### iOS 横屏应用
 
 在 Xcode 中打开 `ShabbyTouchpad.xcodeproj`，选择 `ShabbyTouchpadIOS` scheme。工程当前配置为已登录 Xcode 的个人团队
@@ -107,7 +115,10 @@ xcrun simctl launch booted dev.shabby.touchpad.ios
 “正在查找接收端…”、“正在认证…”、“已连接”、“认证失败”、“未配置密钥”、“未找到匹配密钥”、
 “协议不匹配”、“密钥配置错误”或网络/本地网络权限错误。连接后右侧显示 `TLSv1.3 · v1 · 服务名`。
 状态条所在的自定义视图禁用交互，底层触控视图在顶部保留区内 `point(inside:)` 与 `hitTest` 都拒绝命中，
-因此该区域不是触控面。其余触控面目前只提供本地背景反馈，不发送业务输入。
+因此该区域不是触控面。其余触控面把稳定的触点身份、位置与 `UITouch.timestamp` 交给纯手势引擎：
+单指总位移超过移动容差后，按屏幕点位移、灵敏度和速度加速曲线产生相对指针效果；相同手指位移从触控面任意起点出发
+得到相同结果，不映射绝对屏幕坐标。容差内点按、抖动和抬起不产生点击或移动残留；超过容差后的普通移动在抬起时也
+不会补成点击。点击本身留待后续切片。离开 `connected`、切后台或取消触点会清空当前手势，松手即停止发送移动。
 
 只在 `scenePhase == .active` 时发现和连接；进入 `inactive` 或 `background` 立即取消当前尝试/会话并停止发现，
 回到前台重新开始发现、认证与心跳。退出后不会后台保持会话。
@@ -142,9 +153,15 @@ xcrun simctl launch booted dev.shabby.touchpad.ios
 - TLS 之上的小帧格式为：4 字节大端总长度、1 字节版本、1 字节类型、8 字节大端序号、有限 payload，总帧不超过 256 字节。
   接收端严格检查长度、版本、类型与期望入站序号；重复、乱序、未知类型、畸形载荷都会终止会话。
 - TLS 记录自身由 AEAD 序列号与认证标签抗篡改/重放，应用层 64 位严格递增序号作为第二层检查。
-- 只有 `clientHello`、`serverHello`、`ping`、`pong` 四种类型。双方连接成功后立即发送 `ping(0)`；之后无未决 ping 时每秒发送递增计数的新 ping，
-  对端只能回显相同 8 字节计数的 `pong`。5 秒没有合法入站心跳或未决 ping 超时即失败；超时后不发送任何业务帧。
-- 目前不存在移动光标、注入用户输入或发送用户数据的方法；心跳仅用于验证连接和保活。
+- 类型有 `clientHello`、`serverHello`、`ping`、`pong` 与 `pointerMove`。双方连接成功后立即发送 `ping(0)`；
+  之后无未决 ping 时每秒发送递增计数的新 ping，对端只能回显相同 8 字节计数的 `pong`。5 秒没有合法入站心跳或未决 ping 超时即失败；
+  超时后不发送任何业务帧。`pointerMove` 不刷新心跳活性。
+- 仅已连接客户端可发送 `pointerMove`：payload 为 16 字节大端 IEEE-754 双精度 `dx`、`dy`，两者必须有限且绝对值不超过
+  `1_000_000`，方向为 UIKit 屏幕坐标（右、下为正）。服务端只在已认证且已连接的会话中接受它并产生一次相对移动效果；
+  客户端或非连接状态无法发送，错误方向、未知类型、畸形载荷、密文篡改与应用层重放都不会产生第二次移动。
+- 领域层把浮点相对位移累计为整数像素，使用向正无穷取整的舍入余量保留亚像素移动；零位移或微小正负位移不会重复、
+  反转或丢失。macOS 适配器只创建 `.mouseMoved` 的 `CGEvent`、写入相同符号的整数像素增量和零点击状态，在真实
+  活动显示器范围内等待系统确认光标确实移动；没有按钮按下状态时不会产生点击或滚动。
 
 ### 失败与重试分类
 
@@ -169,10 +186,26 @@ xcodebuild -project ShabbyTouchpad.xcodeproj -scheme ShabbyProtocol \
 xcrun xctest DerivedData/Build/Products/Debug/ShabbyProtocolTests.xctest
 ```
 
-当前 20 个测试全部通过：正确双向握手与心跳、错误凭证、分片/畸形前缀的未认证应用数据、密文篡改、密文重放、
-伪造明文端点、心跳超时、TXT 编解码与畸形输入、凭证校验/脱敏/目录与文件权限、缺密钥/无效配置/发现错误/DNS-SD 权限码分类，
-以及真实 TCP 通道上的错误 PSK 拒绝、随后正确客户端成功连接、两个错误候选全部封锁不循环和认证失败后的传输失败重试状态。
+当前 45 个测试中 44 个默认执行并通过，1 个真实系统注入冒烟默认跳过：正确双向握手与心跳、错误凭证、分片/畸形前缀的未认证应用数据、
+密文篡改、密文重放、伪造明文端点、心跳超时、TXT 编解码与畸形输入、凭证校验/脱敏/目录与文件权限、
+缺密钥/无效配置/发现错误/DNS-SD 权限码分类、真实 TCP 通道上的错误 PSK 拒绝与后续成功连接、两个错误候选全部封锁不循环、
+认证失败后的传输失败重试状态；纯手势引擎的方向/幅度、容差与残留、起点不变性、速度加速与饱和、配置不变量、稳定触点身份与取消；
+亚像素累计无反转、无重复；`pointerMove` 的认证加密、角色/状态限制、非法值、畸形载荷、篡改与重放；记录替身注入端口的顺序、
+零位移、分数余量、权限拒绝、授权恢复与运行时撤销后的可见状态。
 OpenSSL 静态归档的旧平台构建告警可能在链接时出现，不代表测试失败。
 某些受管终端上 `xcodebuild test` 自身会遇到 PTY 初始化错误；上述 `build-for-testing` + `xcrun xctest` 是已验证路径。
+
+保留的薄冒烟测试默认跳过，显式开启后需要宿主进程已获得辅助功能与事件投递权限，会真实注入 ±2 像素相对移动并恢复光标位置：
+
+```bash
+SHABBY_RUN_MAC_POINTER_SMOKE=1 xcrun xctest \
+  -XCTest ShabbyProtocolTests.MacPointerInjectionSmokeTests \
+  build/DerivedData/Build/Products/Debug/ShabbyProtocolTests.xctest
+```
+
+真实 iPhone 12 的签名构建已经安装并启动，且与当前 Mac 上的真实接收端完成 Bonjour 发现、TLS 1.3 双向 PSK
+认证并保持连接。物理触摸拖动真实光标的端到端验收需在已授权设备上由人工用手指完成；`devicectl` 不提供物理触摸
+注入，临时 XCUITest runner 也因本机没有可用于新 runner App ID 的配置描述文件而未能上机，因此不把模拟器或纯逻辑
+结果当作该项真机验收通过。
 
 真实基线、物理 iPhone 12 的真机连接与限制见 [证据记录](docs/evidence/01-secure-lan-session.md)。

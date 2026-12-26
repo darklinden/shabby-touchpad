@@ -1,4 +1,5 @@
 import Foundation
+import ShabbyTouchpadDomain
 @testable import ShabbyProtocol
 
 enum TestCredentials {
@@ -96,5 +97,80 @@ final class SessionHarness {
             }
         }
         events.append(contentsOf: output.events.map { (direction, $0) })
+    }
+}
+
+final class RecordingPointerInjector: PointerInjecting {
+    private let lock = NSLock()
+    private var currentAvailability: PointerInjectionAvailability
+    private var successfulMoves: [PointerPixelDelta] = []
+    private var attemptedMoves: [PointerPixelDelta] = []
+    private var injectionFailure: PointerInjectionFailure?
+    private var injectionObserver: (() -> Void)?
+
+    init(
+        availability: PointerInjectionAvailability = .available,
+        injectionFailure: PointerInjectionFailure? = nil
+    ) {
+        currentAvailability = availability
+        self.injectionFailure = injectionFailure
+    }
+
+    var availability: PointerInjectionAvailability {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentAvailability
+    }
+
+    var moves: [PointerPixelDelta] {
+        lock.lock()
+        defer { lock.unlock() }
+        return successfulMoves
+    }
+
+    var attempts: [PointerPixelDelta] {
+        lock.lock()
+        defer { lock.unlock() }
+        return attemptedMoves
+    }
+
+    var onInjection: (() -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return injectionObserver
+        }
+        set {
+            lock.lock()
+            injectionObserver = newValue
+            lock.unlock()
+        }
+    }
+
+    func setAvailability(_ availability: PointerInjectionAvailability) {
+        lock.lock()
+        currentAvailability = availability
+        lock.unlock()
+    }
+
+    func setInjectionFailure(_ failure: PointerInjectionFailure?) {
+        lock.lock()
+        injectionFailure = failure
+        lock.unlock()
+    }
+
+    func injectPointerMove(_ delta: PointerPixelDelta) throws {
+        lock.lock()
+        attemptedMoves.append(delta)
+        let failure = injectionFailure
+        if failure == nil {
+            successfulMoves.append(delta)
+        }
+        let observer = injectionObserver
+        lock.unlock()
+        observer?()
+        if let failure {
+            throw failure
+        }
     }
 }

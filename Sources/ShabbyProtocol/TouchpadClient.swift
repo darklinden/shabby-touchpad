@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import ShabbyTouchpadDomain
 
 public enum ClientFailure: Error, Equatable, Sendable {
     case credentialMissing(keyID: String?)
@@ -79,6 +80,17 @@ public final class TouchpadClient {
             self.retryWorkItem = nil
             self.setState(.searching)
             self.evaluateLocked()
+        }
+    }
+
+    public func movePointer(by delta: PointerDelta) {
+        queue.async { [weak self] in
+            guard let self, self.running,
+                  let current = self.active,
+                  current.session.isConnected else {
+                return
+            }
+            current.channel.sendPointerMove(delta)
         }
     }
 

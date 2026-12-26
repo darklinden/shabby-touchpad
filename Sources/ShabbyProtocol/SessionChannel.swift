@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import ShabbyTouchpadDomain
 
 public final class SessionChannel {
     public var onSessionEvent: ((SessionEvent) -> Void)?
@@ -42,6 +43,13 @@ public final class SessionChannel {
     public func cancel() {
         queue.async { [weak self] in
             self?.cancelLocked()
+        }
+    }
+
+    public func sendPointerMove(_ delta: PointerDelta) {
+        queue.async { [weak self] in
+            guard let self, !self.cancelled, !self.finished else { return }
+            self.accept(self.session.sendPointerMove(delta))
         }
     }
 

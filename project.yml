@@ -16,6 +16,36 @@ settings:
     DEAD_CODE_STRIPPING: YES
     CLANG_ENABLE_MODULES: YES
 targets:
+  ShabbyTouchpadDomainMac:
+    type: framework
+    platform: macOS
+    sources:
+      - path: Sources/ShabbyTouchpadDomain
+    settings:
+      base:
+        PRODUCT_NAME: ShabbyTouchpadDomain
+        PRODUCT_MODULE_NAME: ShabbyTouchpadDomain
+        PRODUCT_BUNDLE_IDENTIFIER: dev.shabby.touchpad.domain
+        DEFINES_MODULE: YES
+        GENERATE_INFOPLIST_FILE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGNING_ALLOWED: NO
+  ShabbyTouchpadDomainIOS:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Sources/ShabbyTouchpadDomain
+    settings:
+      base:
+        PRODUCT_NAME: ShabbyTouchpadDomain
+        PRODUCT_MODULE_NAME: ShabbyTouchpadDomain
+        PRODUCT_BUNDLE_IDENTIFIER: dev.shabby.touchpad.domain
+        DEFINES_MODULE: YES
+        GENERATE_INFOPLIST_FILE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGNING_ALLOWED: NO
   CTLSCoreMac:
     type: library.static
     platform: macOS
@@ -56,6 +86,9 @@ targets:
     dependencies:
       - target: CTLSCoreMac
         link: true
+      - target: ShabbyTouchpadDomainMac
+        link: true
+        embed: false
       - framework: vendor/openssl/OpenSSL.xcframework
         embed: false
     settings:
@@ -77,6 +110,9 @@ targets:
     dependencies:
       - target: CTLSCoreIOS
         link: true
+      - target: ShabbyTouchpadDomainIOS
+        link: true
+        embed: false
       - framework: vendor/openssl/OpenSSL.xcframework
         embed: false
     settings:
@@ -98,6 +134,7 @@ targets:
     dependencies:
       - target: ShabbyProtocol
       - target: CTLSCoreMac
+      - target: ShabbyTouchpadDomainMac
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.shabby.touchpad.protocol-tests
@@ -115,6 +152,8 @@ targets:
           - Info.plist
     dependencies:
       - target: ShabbyProtocol
+        embed: true
+      - target: ShabbyTouchpadDomainMac
         embed: true
     settings:
       base:
@@ -143,6 +182,8 @@ targets:
         buildPhase: resources
     dependencies:
       - target: ShabbyProtocolIOS
+        embed: true
+      - target: ShabbyTouchpadDomainIOS
         embed: true
     settings:
       base:
