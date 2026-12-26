@@ -1,1 +1,10 @@
 /tmp/
+/vendor/openssl/
+/build/
+/DerivedData/
+/deployments/
+/apps/iOS/ShabbyTouchpad/Generated/*
+!/apps/iOS/ShabbyTouchpad/Generated/.gitkeep
+*.xcuserstate
+xcuserdata/
+.DS_Store

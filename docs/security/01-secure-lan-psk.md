@@ -1,0 +1,85 @@
+# 01 安全设计：TLS 1.3 外部 PSK 与认证心跳
+
+## 目的与信任模型
+
+第一阶段只建立“这台 iPhone 与这台 Mac 已互相持有同一部署密钥并可保持会话”的起点。部署者运行一次
+`scripts/provision.sh`，得到随机 256 位 PSK 与独立、非秘密的 32 位十六进制 KeyID。第二台设备没有
+预设密钥时无法通过认证。
+
+PSK 同时注入 Mac 配置和手机 app bundle。它是部署内共享秘密，不是逐设备长期身份：
+
+- 能读取安装包或设备的持有者可提取 PSK，之后可克隆凭证、冒充客户端或冒充接收端。
+- 协议不证明“这是哪一台特定 iPhone”，只证明对端完成了持有 PSK 的 TLS 1.3 密钥调度。
+- 没有远程证明、抗提取硬件密钥、逐设备吊销列表或密钥轮换历史。`scripts/provision.sh --force` 是整组替换：
+  生成新随机密钥与新编号并覆盖部署目标，旧客户端随即失效；必须重新安装手机 app 并重启 Mac 接收端。
+- 使用范围是可信个人局域网。TLS 保护传输内容，但无法阻止已取得本地秘密或完全控制端点的人。
+
+公开的 KeyID、服务实例名、协议版本与端口不是认证依据，只用于发现和选择本地预设凭据。
+
+## 选择的标准与库
+
+采用 OpenSSL **4.1.1** 的标准 TLS 1.3 external pre-shared key 接口，而不是 Apple Network/Security 的私有 PSK 扩展或自写握手。
+源码来自 OpenSSL 官方发布包，`scripts/bootstrap-openssl.sh` 固定 SHA-256 并构建为静态 XCFramework；
+仓库不包含运行时下载或外部 TLS 服务依赖。
+
+C 封装只调用公开的 `SSL_CTX_set_psk_use_session_callback` 与 `SSL_CTX_set_psk_find_session_callback`：
+客户端 callback 用 `SSL_SESSION_set1_master_key` 提供 32 字节密钥并指定 TLS 1.3 套件；服务端 callback 常量时间比较公开 identity，
+仅在匹配时返回使用同一配置密钥的会话。密钥只存在进程内存与受限配置中，清理连接时 `OPENSSL_cleanse` 密钥及封装状态。
+
+### 强制参数
+
+- `TLS_client_method` / `TLS_server_method`，最小与最大版本均为 TLS 1.3。
+- 唯一密码套件 `TLS_AES_256_GCM_SHA384`；双方完成后再次检查协商套件名称。
+- 支持组顺序 `X25519:P-256:P-384`；TLS 完成后 `SSL_get_negotiated_group` 必须非零，强制使用 (EC)DHE，
+  不采用纯静态 PSK 密钥交换。每次会话 ephemeral key shares 提供前向保密。
+- 唯一 ALPN `shabby-touchpad/1`；服务端选择回调必须找到精确重叠，完成后再次比较实际选择。
+- 未配置任何证书、CA 或证书验证模式；完成后 `SSL_get1_peer_certificate` 必须为 NULL，因此不会回退到证书认证。
+- 关闭 tickets、会话缓存、重协商、压缩、early data；ticket 数量与 maximum early data 都为 0。
+- 使用内存 BIO pair，由 `SecureSession` 驱动握手和记录读写；没有明文网络阶段，也不把“已启动握手”当作已连接。
+
+TLS 1.3 的 PSK binder 与 Finished 使两侧都证明持有同一 PSK；错误 PSK 在任一方进入业务协商前就被 OpenSSL 拒绝。
+
+### 错误分类
+
+封装逐项读取 OpenSSL 错误队列，而不是只看最后一个外层错误。握手前认证失败映射 `.authenticationFailed`；
+握手后 AEAD/MAC 校验失败映射 `.integrityFailure`；版本、ALPN、消息顺序或未知握手错误映射
+`.protocolMismatch`/`.authenticationFailed`。`SecureSession` 在 TLS 尚未完成时先聚合首条 TLS record 的 5 字节头：
+版本合理、长度受限且类型为 `0x17`（应用数据）时直接报 `.unauthenticatedApplicationData`，不交给业务层；
+分片到达的同一记录得到相同分类。畸形前缀被明确拒绝为协议/认证错误。合法 TLS 1.3 加密握手记录也用外层类型 `0x17`，
+所以观察到首条合理明文握手记录后不再把后续外层记录当作未认证明文；真正的认证仍由 OpenSSL 的 PSK/Finished/AEAD 完成。
+诊断字符串只来自 OpenSSL reason string，不含 PSK 或派生密钥。
+
+## 域名层绑定与心跳
+
+TLS 认证后仍有一个极小的、仅用于连接验证的应用协议：
+
+1. 客户端发送 `clientHello`：KeyID 长度/ASCII 与 32 字节 CSPRNG client nonce。
+2. 服务端要求 identity 与自身公开 KeyID 相等，生成独立 32 字节 CSPRNG server nonce，回显 client nonce 并发送 `serverHello`。
+3. 客户端验证 KeyID、自己的 client nonce 与 server nonce；成功后才进入 `connected`，立即发送 `ping(0)`。
+4. 此后只允许 `ping` 与 `pong`。payload 必须是 8 字节大端计数；pong 必须匹配唯一未决 ping。无未决 ping 时每秒发起下一个，5 秒无合法入站或未决 ping 超时则关闭会话。
+
+帧格式：4 字节大端总长度（含 10 字节 header）+ 1 字节版本 + 1 字节类型 + 8 字节大端序号 + payload，总长度 10…256 字节。
+入站序号必须严格等于期望值；每处理一个合法帧才递增。重放、乱序、未知类型、错误版本、畸形载荷均失败。
+TLS 记录层 AEAD 抗密文篡改/重放是主要密码边界；应用层序号与类型状态机是额外的 fail-closed 防线，不替代 TLS。
+
+连接成功状态是唯一 `canSendApplicationData == true` 的状态。本切片没有用户数据发送接口，也没有系统输入注入；
+心跳只影响会话保活，不触发任何光标或触控事件。
+
+## 发现与重试边界
+
+Bonjour 公告是未认证线索。TXTs 仅含 `v=1` 与 `kid=<hex>`，SRV 提供真实端口。客户端只采用解析后的端口，本地按公开 KeyID 选择预设凭据，
+仍必须通过完整 TLS 1.3 认证。损坏公告、不支持版本或不匹配协商映射为协议/缺少密钥错误。
+
+服务端认证失败后立即释放唯一活动槽位，认证失败不会变成 connected。客户端以“解析主机、实际端口、公开编号”为指纹分别记录安全封锁：
+一条候选认证/协议失败后不自动重试；若存在另一条未封锁候选可以检查它，但它的安全失败会新增封锁而不是覆盖旧项。
+全部候选都失败后稳定显示失败，不会在两个同编号的错误接收端之间轮转，也不会因显式 `retry` 以外的流量循环解除封锁。
+候选消失/变化、网络路径变化、应用重新回到前台或显式重试才清除对应封锁。TCP 不可达/中断属于传输层，不计入安全封锁；
+客户端尝试未封锁的其他候选，若剩下的仅有暂时传输失败的候选则显示查找并在 2 秒退避后重试，不冒充认证失败或停在“正在认证”。
+通道在任意时刻最多挂起一个 `receive`；每次回调、发送完成与 250 ms tick 都经同一 `receivePending` 状态收敛，不累积请求。
+
+## 已知边界
+
+- 本阶段只验证安全起点，不提供实际触控输入、配对界面、证书固定、独立设备身份或正式渗透测试报告。
+- 自动测试以真实 OpenSSL 与真实本机 TCP 监听覆盖认证状态机；模拟器和 Mac 的真实 Bonjour/端口证据见证据文档。
+  物理 iPhone 12 的签名安装受当前 Xcode 无可用团队账户/描述文件限制，不能以模拟器结果替代该真机声明。
+- `xcodebuild` 的链接器可能对部分旧 OpenSSL 对象打印平台版本告警；实际测试与 app 构建均链接当前 SDK 且执行通过。

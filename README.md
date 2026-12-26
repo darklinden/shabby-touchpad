@@ -1,0 +1,165 @@
+# Shabby Touchpad
+
+原生 macOS 菜单栏接收端、iPhone 横屏应用与共享安全会话协议。本仓库目前实现工单
+[01: 真实设备间的安全发现与会话](.scratch/touchpad/issues/01-secure-lan-session.md)：
+设备通过 Bonjour 发现，使用标准 TLS 1.3 外部预共享密钥完成双向认证，然后只交换连接验证心跳。
+尚未实现任何指针移动、触控注入、键盘或剪贴板功能。
+
+## 组成
+
+- `Sources/CTLSCore`：OpenSSL 4.1.1 的薄 C 封装，直接使用标准 TLS 1.3 external PSK API。
+- `Sources/ShabbyProtocol`：凭证、有限域帧、真实 TLS 会话、Bonjour TXT/SRV、TCP 通道、接收端与客户端连接器。
+- `apps/Mac/ShabbyTouchpadMac`：`LSUIElement` SwiftUI `MenuBarExtra` 菜单栏应用，默认绑定 TCP `56767`。
+- `apps/iOS/ShabbyTouchpad`：仅横屏的 SwiftUI 应用壳，顶部为不可接收触控的自绘状态条，其余区域是触控面。
+- `Tests/ShabbyProtocolTests`：不替换 TLS、认证或密码实现的确定性测试，以及真实本机 TCP/Bonjour 路径的集成测试。
+- `scripts/bootstrap-openssl.sh`：校验官方源码哈希并构建三平台静态 OpenSSL 的 `OpenSSL.xcframework`。
+- `scripts/provision.sh`：生成并注入一次部署的随机 256 位 PSK 与公开密钥编号。
+- [真实基线证据](docs/evidence/01-secure-lan-session.md) 与 `docs/evidence/images/` 下的模拟器截图。
+
+## 构建准备
+
+要求 Apple Silicon Mac、Xcode 27 与可用的 iOS 18+ 模拟器或设备 SDK。先准备被 `.gitignore` 忽略的 OpenSSL：
+
+```bash
+scripts/bootstrap-openssl.sh
+```
+
+脚本固定下载 OpenSSL `4.1.1`，校验官方源码 SHA-256
+`cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62`，构建
+macOS arm64、iOS arm64 与 iOS Simulator arm64，生成 `vendor/openssl/OpenSSL.xcframework`。
+`libOpenSSL.a` 静态链接进 `ShabbyProtocol.framework`，不是运行时依赖。仓库提交由 XcodeGen 生成的
+`ShabbyTouchpad.xcodeproj`；修改 `project.yml` 或增删显式文件后用 XcodeGen 2.49.1 重新生成：
+
+```bash
+xcodegen generate --spec project.yml --project .
+```
+
+## 生成与注入部署凭证
+
+先退出正在运行的 Mac 接收端，然后在信任的本地终端运行：
+
+```bash
+scripts/provision.sh
+```
+
+- 每次调用用系统 CSPRNG 生成独立随机 256 位 PSK 和独立的 32 位小写十六进制公开密钥编号。
+  编号不参与密钥派生。
+- Mac 配置默认写入 `~/Library/Application Support/ShabbyTouchpadMac/receiver.json`，目录权限 `0700`、文件权限 `0600`。
+- iPhone 私有资源写入被 Git 忽略的 `apps/iOS/ShabbyTouchpad/Generated/PrivateDeployment.plist`，文件权限 `0600`，
+  作为文件夹引用复制进 app bundle。干净的签出只包含该目录的 `.gitkeep`，不会编译出默认密钥。
+- 脚本只输出公开密钥编号与目标路径，不打印 PSK、base64、字节数组或配置文件内容。实际生成物不进入 Git。
+- 已存在目标时脚本拒绝覆盖。`--force` 会生成全新部署并覆盖两侧目标，使旧手机无法再通过认证；之后必须重启接收端并重新安装手机 app。
+  本切片不保留未来密钥、不提供逐设备密钥列表或在线吊销。
+- `--mac-config PATH`、`--ios-plist PATH`、`--no-mac`、`--no-ios` 可用于隔离环境。不要把生成的 plist 复制回仓库或放到共享构建产物。
+
+PSK 是安装包内的对称秘密，持有者可提取。持有者既能冒充手机连接接收端，也能冒充接收端欺骗手机；
+本项目不提供抗提取、设备证明、逐设备身份或抗克隆，只适合个人自用和可信局域网。
+Bonjour、日志、错误、界面和仓库只包含公开编号、服务名、协议版本、端口与会话算法名称。
+
+## 构建与运行
+
+### macOS 菜单栏接收端
+
+```bash
+xcodebuild -project ShabbyTouchpad.xcodeproj -scheme ShabbyTouchpadMac \
+  -configuration Debug -destination 'platform=macOS,arch=arm64' \
+  -derivedDataPath build/DerivedData build
+open build/DerivedData/Build/Products/Debug/ShabbyTouchpadMac.app
+```
+
+项目以本地 ad-hoc “Sign to Run Locally” 签名并启用 Hardened Runtime，不需要开发者团队。应用仅手动启动，
+不包含登录项、守护进程或自动启动注册。点击菜单栏盾牌打开面板：显示等待、已连接或配置/监听错误；
+等待或连接时显示实际端口、协议版本、公开密钥编号和 Bonjour 服务名；连接后显示 TLS 版本、密码套件与客户端公开编号。
+“退出 Shabby Touchpad”会先停止监听与当前会话再终止应用。
+
+无凭据、文件不可读、目录或文件权限过宽、格式无效时，应用显示“配置错误”并拒绝开始监听。
+
+### iOS 横屏应用
+
+在 Xcode 中打开 `ShabbyTouchpad.xcodeproj`，选择 `ShabbyTouchpadIOS` scheme。真机运行需在 Xcode 登录 Apple 开发者账户，
+并让 `DEVELOPMENT_TEAM` 与 `dev.shabby.touchpad.ios` 的签名配置匹配你的团队；也可在 `project.yml` 修改团队后重新生成。
+连接真机、信任电脑并开启 Developer Mode 后运行，首次启动需允许“本地网络”。
+
+Apple Silicon 模拟器构建：
+
+```bash
+xcodebuild -project ShabbyTouchpad.xcodeproj -scheme ShabbyTouchpadIOS \
+  -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath build/DerivedData ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build
+xcrun simctl install booted build/DerivedData/Build/Products/Debug-iphonesimulator/ShabbyTouchpad.app
+xcrun simctl launch booted dev.shabby.touchpad.ios
+```
+
+应用只有横屏左右方向，隐藏系统状态栏与 Home 指示条。极薄的顶部胶囊显示真实连接状态：
+“正在查找接收端…”、“正在认证…”、“已连接”、“认证失败”、“未配置密钥”、“未找到匹配密钥”、
+“协议不匹配”、“密钥配置错误”或网络/本地网络权限错误。连接后右侧显示 `TLSv1.3 · v1 · 服务名`。
+状态条所在的自定义视图禁用交互，底层触控视图在顶部保留区内 `point(inside:)` 与 `hitTest` 都拒绝命中，
+因此该区域不是触控面。其余触控面目前只提供本地背景反馈，不发送业务输入。
+
+只在 `scenePhase == .active` 时发现和连接；进入 `inactive` 或 `background` 立即取消当前尝试/会话并停止发现，
+回到前台重新开始发现、认证与心跳。退出后不会后台保持会话。
+
+## 安全协议与状态机
+
+详细选择、威胁模型与验证范围见 [安全说明](docs/security/01-secure-lan-psk.md)。
+
+### 发现与端口
+
+- Bonjour 类型为 `_shabby-touchpad._tcp`，域为 `local.`；TXT 仅编码 `v=1` 与 `kid=<32位小写hex>`。
+  TXT 不携带 PSK 或端口。客户端使用解析后的 SRV 实际主机和端口，不硬编码或从 TXT 取端口。
+- 接收端首选绑定 TCP `56767`，禁用本地端点复用，不抢占已有监听。若首选端口被占用，则取消首选监听并用系统分配的可用高位端口重试。
+- 就绪后从 `NWListener.port` 读取真实端口，写入广播及状态/日志。Bonjour 重名时以 DNS-SD 实际实例名为准；安全关联使用解析到的端口、
+  公开编号与协议版本。
+- 同一接收端同时只保留一个活跃或握手中的通道；忙时新 TCP 连接立即取消。错误密钥或伪造客户端被拒后释放该槽位并继续等待。
+
+### 传输与认证
+
+- OpenSSL 4.1.1，标准 TLS 1.3 外部 PSK 回调；不自创握手或密码协议，不使用证书或明文升级。
+- 版本严格限制 TLS 1.3；唯一套件 `TLS_AES_256_GCM_SHA384`；组 `X25519:P-256:P-384`，
+  完成时强制存在 (EC)DHE 协商组；ALPN 仅 `shabby-touchpad/1`。
+- PSK 固定 32 字节，由 `SSL_SESSION_set1_master_key` 交给 OpenSSL；公开 KeyID 作为 PSK identity。
+  两端都必须持有同一 PSK 才能完成密钥调度与 Finished 校验，提供双向持钥认证、机密性、完整性与每次会话的前向保密。
+- 禁止证书认证（完成时对端证书必须为空）、tickets、重协商、压缩、会话缓存与 0-RTT/early data。
+- OpenSSL 错误队列被逐项分类；聚合后的首条 TLS record 头若为明文应用数据、错误 PSK、握手后密文篡改/重放和普通协议垃圾分别进入不同错误分类。
+- 握手完成且应用层 hello 绑定双方 32 字节随机 nonce 后，状态才变为 `connected`。唯一允许的业务状态谓词是
+  `isConnected` / `canSendApplicationData`；此前没有发送业务输入的路径。
+
+### 认证心跳与重放防线
+
+- TLS 之上的小帧格式为：4 字节大端总长度、1 字节版本、1 字节类型、8 字节大端序号、有限 payload，总帧不超过 256 字节。
+  接收端严格检查长度、版本、类型与期望入站序号；重复、乱序、未知类型、畸形载荷都会终止会话。
+- TLS 记录自身由 AEAD 序列号与认证标签抗篡改/重放，应用层 64 位严格递增序号作为第二层检查。
+- 只有 `clientHello`、`serverHello`、`ping`、`pong` 四种类型。双方连接成功后立即发送 `ping(0)`；之后无未决 ping 时每秒发送递增计数的新 ping，
+  对端只能回显相同 8 字节计数的 `pong`。5 秒没有合法入站心跳或未决 ping 超时即失败；超时后不发送任何业务帧。
+- 目前不存在移动光标、注入用户输入或发送用户数据的方法；心跳仅用于验证连接和保活。
+
+### 失败与重试分类
+
+- 本地无凭据：`.notConfigured` / `credentialMissing`，不启动发现或连接。
+- 内嵌配置缺失仍为未配置；文件过宽权限、不可读、格式或凭据长度无效为 `.failed(.configuration(...))`，不启动发现或连接。
+- 发现有效编号但本地无匹配项：`.failed(.credentialMissing)`；损坏、不支持的 TXT 或协议/ALPN/应用层 hello 不匹配：`.protocolMismatch`。
+- 错误 PSK 或服务端拒绝身份：`.authenticationFailed`；握手后密文被改或被重放：`.integrityFailure`。
+- 握手前跨网络分片聚合的首条 TLS record 若为版本合理、长度受限的明文应用数据（`0x17`）：`.unauthenticatedApplicationData`；
+  普通明文 HTTP、随机垃圾或畸形前缀：`.protocolMismatch` 或认证拒绝，绝不进入已连接。
+- 发现并匹配后仅连接实际 SRV 端口。同一条线索认证/协议失败后停止自动重试，保持失败状态且不再发送任何数据；
+  封锁按候选端点与公开编号分别记录，多个同编号但错误的接收端不会轮转重试或互相解锁；只有候选变化/消失、网络路径变化、
+  应用重新回到前台或显式 `retry()` 才解除对应封锁。TCP 连接失败属于传输问题，不封锁安全认证；可尝试其他候选，
+  或在全部可用替代仅暂时传输失败时保持“正在查找”并短退避重试，不冒充认证失败或卡在“正在认证”。
+
+## 测试
+
+测试使用真实 OpenSSL TLS 1.3 与真实本机 TCP 监听；只有发现源和时钟在确定性会话测试中可控，认证路径从未被 mock。
+
+```bash
+xcodebuild -project ShabbyTouchpad.xcodeproj -scheme ShabbyProtocol \
+  -destination 'platform=macOS,arch=arm64' -derivedDataPath DerivedData -quiet build-for-testing
+xcrun xctest DerivedData/Build/Products/Debug/ShabbyProtocolTests.xctest
+```
+
+当前 20 个测试全部通过：正确双向握手与心跳、错误凭证、分片/畸形前缀的未认证应用数据、密文篡改、密文重放、
+伪造明文端点、心跳超时、TXT 编解码与畸形输入、凭证校验/脱敏/目录与文件权限、缺密钥/无效配置/发现错误/DNS-SD 权限码分类，
+以及真实 TCP 通道上的错误 PSK 拒绝、随后正确客户端成功连接、两个错误候选全部封锁不循环和认证失败后的传输失败重试状态。
+OpenSSL 静态归档的旧平台构建告警可能在链接时出现，不代表测试失败。
+某些受管终端上 `xcodebuild test` 自身会遇到 PTY 初始化错误；上述 `build-for-testing` + `xcrun xctest` 是已验证路径。
+
+真实基线与限制见 [证据记录](docs/evidence/01-secure-lan-session.md)。

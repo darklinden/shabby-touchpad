@@ -1,0 +1,177 @@
+name: ShabbyTouchpad
+options:
+  bundleIdPrefix: dev.shabby
+  deploymentTarget:
+    iOS: "18.0"
+    macOS: "15.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    SWIFT_EMIT_LOC_STRINGS: NO
+    DEAD_CODE_STRIPPING: YES
+    CLANG_ENABLE_MODULES: YES
+targets:
+  CTLSCoreMac:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/CTLSCore
+    settings:
+      base:
+        PRODUCT_MODULE_NAME: CTLSCore
+        DEFINES_MODULE: YES
+        MODULEMAP_FILE: "$(SRCROOT)/Sources/CTLSCore/include/module.modulemap"
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/Sources/CTLSCore/include"
+          - "$(SRCROOT)/vendor/openssl/slices/darwin64-arm64-cc/include"
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGNING_ALLOWED: NO
+  CTLSCoreIOS:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: Sources/CTLSCore
+    settings:
+      base:
+        PRODUCT_MODULE_NAME: CTLSCore
+        DEFINES_MODULE: YES
+        MODULEMAP_FILE: "$(SRCROOT)/Sources/CTLSCore/include/module.modulemap"
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/Sources/CTLSCore/include"
+          - "$(SRCROOT)/vendor/openssl/slices/ios64-xcrun/include"
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGNING_ALLOWED: NO
+  ShabbyProtocol:
+    type: framework
+    platform: macOS
+    sources:
+      - path: Sources/ShabbyProtocol
+    dependencies:
+      - target: CTLSCoreMac
+        link: true
+      - framework: vendor/openssl/OpenSSL.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_NAME: ShabbyProtocol
+        PRODUCT_MODULE_NAME: ShabbyProtocol
+        DEFINES_MODULE: YES
+        GENERATE_INFOPLIST_FILE: YES
+        SKIP_INSTALL: YES
+        SWIFT_INCLUDE_PATHS:
+          - "$(SRCROOT)/Sources/CTLSCore/include"
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGNING_ALLOWED: NO
+  ShabbyProtocolIOS:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Sources/ShabbyProtocol
+    dependencies:
+      - target: CTLSCoreIOS
+        link: true
+      - framework: vendor/openssl/OpenSSL.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_NAME: ShabbyProtocol
+        PRODUCT_MODULE_NAME: ShabbyProtocol
+        DEFINES_MODULE: YES
+        GENERATE_INFOPLIST_FILE: YES
+        SKIP_INSTALL: YES
+        SWIFT_INCLUDE_PATHS:
+          - "$(SRCROOT)/Sources/CTLSCore/include"
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGNING_ALLOWED: NO
+  ShabbyProtocolTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/ShabbyProtocolTests
+    dependencies:
+      - target: ShabbyProtocol
+      - target: CTLSCoreMac
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.shabby.touchpad.protocol-tests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGNING_ALLOWED: NO
+        SWIFT_INCLUDE_PATHS:
+          - "$(SRCROOT)/Sources/CTLSCore/include"
+  ShabbyTouchpadMac:
+    type: application
+    platform: macOS
+    sources:
+      - path: apps/Mac/ShabbyTouchpadMac
+        excludes:
+          - Info.plist
+    dependencies:
+      - target: ShabbyProtocol
+        embed: true
+    settings:
+      base:
+        PRODUCT_NAME: ShabbyTouchpadMac
+        PRODUCT_BUNDLE_IDENTIFIER: dev.shabby.touchpad.mac
+        INFOPLIST_FILE: apps/Mac/ShabbyTouchpadMac/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        ENABLE_HARDENED_RUNTIME: YES
+        SWIFT_INCLUDE_PATHS:
+          - "$(SRCROOT)/Sources/CTLSCore/include"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../Frameworks"
+  ShabbyTouchpadIOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: apps/iOS/ShabbyTouchpad
+        excludes:
+          - Info.plist
+          - Generated
+      - path: apps/iOS/ShabbyTouchpad/Generated
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - target: ShabbyProtocolIOS
+        embed: true
+    settings:
+      base:
+        PRODUCT_NAME: ShabbyTouchpad
+        PRODUCT_BUNDLE_IDENTIFIER: dev.shabby.touchpad.ios
+        INFOPLIST_FILE: apps/iOS/ShabbyTouchpad/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: YOUR_TEAM_ID
+        SWIFT_INCLUDE_PATHS:
+          - "$(SRCROOT)/Sources/CTLSCore/include"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+schemes:
+  ShabbyProtocol:
+    build:
+      targets:
+        ShabbyProtocol: all
+        ShabbyProtocolTests: [test]
+    test:
+      targets:
+        - ShabbyProtocolTests
+  ShabbyTouchpadMac:
+    build:
+      targets:
+        ShabbyTouchpadMac: all
+  ShabbyTouchpadIOS:
+    build:
+      targets:
+        ShabbyTouchpadIOS: all

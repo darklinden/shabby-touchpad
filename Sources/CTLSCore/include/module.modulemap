@@ -1,0 +1,4 @@
+module CTLSCore {
+  header "CTLSCore.h"
+  export *
+}
